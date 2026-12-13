@@ -15,17 +15,33 @@ pub struct ElevenLabsBatch;
 
 impl BatchProvider for ElevenLabsBatch {
     fn build(&self, req: &SttRequest<'_>, api_key: &str) -> HttpSpec {
+        Self::request(req, api_key, "none")
+    }
+
+    fn parse(&self, body: &[u8]) -> Result<String> {
+        text_field(body, "text")
+    }
+}
+
+impl ElevenLabsBatch {
+    pub fn timed(req: &SttRequest<'_>, api_key: &str) -> HttpSpec {
+        Self::request(req, api_key, "word")
+    }
+
+    fn request(req: &SttRequest<'_>, api_key: &str, timestamps: &str) -> HttpSpec {
         let mut parts = vec![
             Part::text("model_id", req.model),
             // Raw 16 kHz PCM16 is accepted directly and is the lowest-latency input.
             Part::text("file_format", "pcm_s16le_16"),
             Part::text("tag_audio_events", "false"),
-            Part::text("timestamps_granularity", "none"),
+            Part::text("timestamps_granularity", timestamps),
         ];
         if let Some(lang) = req.language {
             parts.push(Part::text("language_code", lang));
         }
-        parts.extend(req.keyterms.iter().map(|t| Part::text("keyterms", t.as_str())));
+        if timestamps == "none" {
+            parts.extend(req.keyterms.iter().map(|t| Part::text("keyterms", t.as_str())));
+        }
         parts.push(Part {
             name: "file".into(),
             value: PartValue::File {
@@ -39,10 +55,6 @@ impl BatchProvider for ElevenLabsBatch {
             headers: vec![("xi-api-key".into(), api_key.into())],
             body: super::Body::Multipart(parts),
         }
-    }
-
-    fn parse(&self, body: &[u8]) -> Result<String> {
-        text_field(body, "text")
     }
 }
 
@@ -168,6 +180,14 @@ mod tests {
         assert_eq!(spec.header("xi-api-key"), Some("KEY"));
         assert_eq!(spec.part("model_id"), Some(&PartValue::Text("scribe_v2".into())));
         assert_eq!(spec.part("file_format"), Some(&PartValue::Text("pcm_s16le_16".into())));
+        assert_eq!(spec.part("timestamps_granularity"), Some(&PartValue::Text("none".into())));
+        let timed = ElevenLabsBatch::timed(
+            &SttRequest { pcm: &pcm, model: "scribe_v2", language: Some("pl"), keyterms: &keyterms },
+            "KEY",
+        );
+        assert_eq!(timed.part("timestamps_granularity"), Some(&PartValue::Text("word".into())));
+        assert_eq!(timed.part("file"), spec.part("file"));
+        assert_eq!(timed.part("keyterms"), None);
         assert_eq!(spec.part("language_code"), Some(&PartValue::Text("pl".into())));
         match spec.part("file") {
             Some(PartValue::File { bytes, .. }) => assert_eq!(bytes, &vec![1, 0, 2, 0, 3, 0]),

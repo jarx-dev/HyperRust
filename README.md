@@ -136,8 +136,17 @@ First run:
    5 minutes. Esc in any app or starting shortcut capture discards the recording. Disable it with Change → Delete → Save.
    Quitting from the tray finishes saving. An encoding error may leave a partial movie in the folder.
 4. Explorer selects the MP4 in `%LOCALAPPDATA%\HyperRust\Recordings`. Play it back and check its contents.
-   HyperRust never sends the video or narration to speech recognition, history or T3.
-5. On the recording PC, open the target environment's T3 thread and drag the **file** into the composer.
+   Narration stays local by default. To transcribe it, enable **Shortcuts → Save SRT subtitles**
+   and save before recording. After successfully saving the MP4, HyperRust sends microphone audio to
+   your speech recognition provider (charges may apply). The video stays on your computer.
+   ElevenLabs supplies word timings. For other providers HyperRust sends short clips separately
+   and estimates timings from speech pauses. You can dictate while subtitles are being created.
+   Wait for transcription to finish (up to 2 minutes) before opening or moving the locked MP4
+   or recording another video. The dictation dictionary is not sent with the audio.
+   If you're dictating when transcription finishes, open the Recordings folder manually.
+   Subtitle errors leave the MP4 intact. Neither file is automatically sent to history or T3.
+5. On the recording PC, open the target environment's T3 thread and drag the **MP4 and optional
+   matching SRT file** into the composer.
    Wait for the upload, then send a message such as “Review the video and narration with timestamps.”
    A remote agent cannot use a local Windows path. If the server rejects the attachment, manually
    transfer it to a private folder outside Git on the agent's machine and share that path.

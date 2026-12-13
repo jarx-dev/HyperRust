@@ -136,8 +136,17 @@ Pierwsze uruchomienie:
    Esc w dowolnej aplikacji lub rozpoczęcie zmiany skrótu odrzuca nagranie. Skrót wyłączysz przez „Zmień” → Delete → „Zapisz”.
    Zamknięcie HyperRust z zasobnika kończy zapis. Po błędzie kodowania w folderze może pozostać częściowy film.
 4. Eksplorator zaznaczy lokalny MP4 w `%LOCALAPPDATA%\HyperRust\Recordings`. Odtwórz go i sprawdź treść.
-   HyperRust nie wysyła filmu ani komentarza do rozpoznawania mowy, historii ani T3.
-5. Na komputerze z nagraniem otwórz w T3 wątek docelowego środowiska i przeciągnij **plik** do wiadomości.
+   Domyślnie komentarz pozostaje lokalny. Aby uzyskać transkrypcję, przed nagraniem włącz
+   **Skróty → Zapisuj napisy SRT** i zapisz ustawienia. Po udanym zapisie MP4 HyperRust wyśle
+   dźwięk mikrofonu do wybranego dostawcy rozpoznawania mowy (możliwe opłaty). Obraz zostaje na komputerze.
+   ElevenLabs podaje czasy słów. Przy innych dostawcach HyperRust wysyła osobno krótkie fragmenty
+   i ustala przybliżone czasy na podstawie pauz. Podczas tworzenia napisów można dyktować.
+   Na czas transkrypcji (do 2 minut) MP4 pozostaje zablokowany. Potem można go otworzyć,
+   przenieść lub nagrać kolejny film. Słownik dyktowania nie jest wysyłany. Błąd napisów nie usuwa MP4.
+   Jeśli w chwili zakończenia transkrypcji dyktujesz, otwórz folder Recordings samodzielnie.
+   Film i napisy nie trafiają automatycznie do historii ani T3.
+5. Na komputerze z nagraniem otwórz w T3 wątek docelowego środowiska i przeciągnij **MP4 oraz opcjonalny
+   plik SRT o tej samej nazwie** do wiadomości.
    Poczekaj na załadowanie załącznika i wyślij np. „Przeanalizuj obraz i komentarz, podaj znaczniki czasu”.
    Sama ścieżka Windows nie wystarczy agentowi na innym komputerze. Jeśli serwer odrzuca załącznik,
    przenieś plik ręcznie do prywatnego katalogu poza repozytorium na komputerze agenta i podaj tamtejszą ścieżkę.

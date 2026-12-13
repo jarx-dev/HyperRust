@@ -338,6 +338,7 @@ pub struct Settings {
     pub hotkey: String,
     pub screen_hotkey: String,
     pub screen_cursor_trail: bool,
+    pub screen_subtitles: bool,
     pub hotkey_mode: HotkeyMode,
     pub active_mode: String,
     pub modes: Vec<Mode>,
@@ -362,6 +363,7 @@ impl Default for Settings {
             // A missing or unreadable file must never enable desktop capture.
             screen_hotkey: String::new(),
             screen_cursor_trail: true,
+            screen_subtitles: false,
             hotkey_mode: HotkeyMode::Auto,
             active_mode: AGENT_MODE_ID.into(),
             modes: default_modes(UiLanguage::En),
@@ -555,6 +557,8 @@ mod tests {
         assert!(Settings::from_json(&s.to_json()).screen_shortcut().unwrap().is_some());
         assert_eq!(Settings::from_json("{}").screen_hotkey, "");
         assert!(Settings::from_json("{}").screen_cursor_trail);
+        assert!(!Settings::from_json("{}").screen_subtitles);
+        assert!(Settings::from_json(r#"{"screen_subtitles":true}"#).screen_subtitles);
         assert!(!Settings::from_json(r#"{"screen_cursor_trail":false}"#).screen_cursor_trail);
         for json in ["{not json", r#"{"screen_hotkey":"","audio":null}"#] {
             assert!(Settings::from_json(json).screen_hotkey.is_empty());
