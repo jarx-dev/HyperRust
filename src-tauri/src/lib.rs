@@ -17,6 +17,7 @@ mod overlay;
 mod paste;
 mod paths;
 mod recorder;
+mod screen;
 mod secrets;
 mod sound;
 mod state;
@@ -69,7 +70,7 @@ pub fn run() {
             let spec = HotkeySpec::parse(&settings.hotkey)
                 .or_else(|_| HotkeySpec::parse(&Settings::default().hotkey))
                 .expect("domyślny skrót");
-            if let Err(e) = hotkey::start(spec, ctl_tx) {
+            if let Err(e) = hotkey::start(spec, settings.screen_shortcut().unwrap_or_default(), ctl_tx) {
                 tracing::error!("globalny skrót: {e}");
             }
             tauri::async_runtime::spawn(controller::run(handle.clone(), ctl_rx));
@@ -110,6 +111,7 @@ pub fn run() {
             commands::get_overview,
             commands::set_hotkey_capture,
             commands::finish_dictation,
+            overlay::overlay_ready,
             commands::cycle_mode,
             commands::check_updates,
             commands::open_logs_dir,

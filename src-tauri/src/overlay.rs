@@ -2,7 +2,7 @@
 //! and shown without ever taking focus, so the dictation target keeps the
 //! caret and Ctrl+V lands in the right place.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -10,11 +10,31 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const LABEL: &str = "overlay";
+static READY: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn overlay_ready() {
+    READY.store(true, Ordering::Release);
+}
+
+pub fn ready() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
 /// Bumped on every state change so a delayed hide never hides a newer state.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Dictation that owns the indicator. A dictation still processing after a
 /// newer recording started must not overwrite or hide the newer one.
 static OWNER: Mutex<u64> = Mutex::new(0);
+static ERROR_UNTIL: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
+
+/// Let the last visible error finish before the tray app exits.
+pub async fn finish_error() {
+    let until = *ERROR_UNTIL.lock().expect("overlay error");
+    if let Some(until) = until {
+        tokio::time::sleep_until(until).await;
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -63,7 +83,7 @@ pub fn hide_for(app: &AppHandle, id: u64) {
     }
 }
 
-pub fn set(app: &AppHandle, state: OverlayState) {
+fn set(app: &AppHandle, state: OverlayState) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
     let _ = app.emit_to(LABEL, "overlay-state", &state);
     if let Some(w) = app.get_webview_window(LABEL) {
@@ -77,6 +97,9 @@ pub fn set(app: &AppHandle, state: OverlayState) {
         OverlayState::Error { .. } => Some(Duration::from_millis(3500)),
         _ => None,
     };
+    *ERROR_UNTIL.lock().expect("overlay error") = linger
+        .filter(|_| matches!(state, OverlayState::Error { .. }))
+        .map(|delay| tokio::time::Instant::now() + delay);
     if let Some(d) = linger {
         hide_after(app, d);
     }
@@ -86,7 +109,8 @@ pub fn level(app: &AppHandle, level: f32) {
     let _ = app.emit_to(LABEL, "overlay-level", level);
 }
 
-pub fn hide(app: &AppHandle) {
+fn hide(app: &AppHandle) {
+    *ERROR_UNTIL.lock().expect("overlay error") = None;
     GENERATION.fetch_add(1, Ordering::Relaxed);
     let _ = app.emit_to(LABEL, "overlay-state", &OverlayState::Hidden);
     if let Some(w) = app.get_webview_window(LABEL) {
@@ -99,6 +123,7 @@ fn hide_after(app: &AppHandle, delay: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
+        let _owner = OWNER.lock().expect("overlay owner");
         if GENERATION.load(Ordering::Relaxed) == generation {
             hide(&app);
         }

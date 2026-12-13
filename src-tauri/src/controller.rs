@@ -27,11 +27,17 @@ use crate::sound;
 use crate::state::{AppState, BUILD};
 
 pub enum CtlMsg {
+    Quit,
+    Screen(u64),
+    ScreenFinished,
+    CaptureShortcut,
     Key(HookEvent),
     /// Settings changed: re-read the shortcut and hotkey mode.
     Reconfigure,
+    /// Both shortcut updates run on this queue, but this one preserves PTT.
+    ReconfigureScreen,
     /// The microphone stream died during a recording.
-    MicFailed(String),
+    MicFailed(u32, String),
     /// The recording indicator was clicked: finish the dictation.
     Finish,
 }
@@ -69,13 +75,74 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
     let mut ptt = PttMachine::new(mode, PttTiming::default());
     let mut deadline: Option<Instant> = None;
     let mut current: Option<Recording> = None;
+    let mut screen: Option<crate::screen::Session> = None;
+    let mut screen_since = epoch;
+    let mut quitting = false;
 
     loop {
         let sleep_until = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         let (step, at) = tokio::select! {
             msg = rx.recv() => match msg {
                 None => return,
-                Some(CtlMsg::Key((event, at))) => {
+                Some(CtlMsg::Quit) => {
+                    if let Some(session) = &mut screen {
+                        quitting = true;
+                        session.stop(crate::screen::Stop::Save);
+                        continue;
+                    }
+                    overlay::finish_error().await;
+                    app.exit(0);
+                    return;
+                }
+                Some(CtlMsg::ScreenFinished) => {
+                    if quitting {
+                        overlay::finish_error().await;
+                        app.exit(0);
+                        return;
+                    }
+                    screen = None;
+                    hotkey::set_recording(false);
+                    continue;
+                }
+                Some(CtlMsg::Screen(generation)) => {
+                    if !hotkey::current_screen_press(generation) {
+                        continue;
+                    }
+                    if let Some(session) = &mut screen {
+                        session.stop(crate::screen::Stop::Save);
+                    } else if current.is_none() && overlay::ready() && app.state::<AppState>().is_idle(0) {
+                        ptt.reset();
+                        deadline = None;
+                        screen_since = Instant::now();
+                        hotkey::set_recording(true);
+                        match crate::screen::start(&app).await {
+                            Ok(session) => screen = Some(session),
+                            Err(message) => {
+                                hotkey::set_recording(false);
+                                overlay::claim(&app, OverlayState::Error { message });
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Some(CtlMsg::Key((event, at, _))) if screen.is_some() => {
+                    // Escape belongs to the film, independent of PTT remapping.
+                    if event == KeyEvent::Escape && at >= screen_since {
+                        screen.as_mut().unwrap().stop(crate::screen::Stop::Cancel);
+                    }
+                    continue;
+                }
+                Some(CtlMsg::Key((_, _, generation))) if !hotkey::current_dictation_press(generation) => continue,
+                Some(CtlMsg::Finish) if screen.is_some() => {
+                    screen.as_mut().unwrap().stop(crate::screen::Stop::Save);
+                    continue;
+                }
+                Some(CtlMsg::MicFailed(id, _)) if id != app.state::<AppState>().recorder.session() => continue,
+                Some(CtlMsg::MicFailed(_, _)) if screen.is_some() => {
+                    screen.as_mut().unwrap().stop(crate::screen::Stop::Microphone);
+                    continue;
+                }
+                Some(CtlMsg::Key((event, at, _))) => {
                     let step = match event {
                         KeyEvent::Pressed => ptt.key_down(ms(at)),
                         KeyEvent::Released => ptt.key_up(ms(at)),
@@ -84,21 +151,29 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
                     };
                     (step, at)
                 }
-                Some(CtlMsg::Reconfigure) => {
+                Some(CtlMsg::ReconfigureScreen) => {
+                    hotkey::set_screen(app.state::<AppState>().settings().screen_shortcut().unwrap_or_default());
+                    continue;
+                }
+                Some(msg @ (CtlMsg::CaptureShortcut | CtlMsg::Reconfigure)) => {
                     let s = app.state::<AppState>().settings();
-                    if let Ok(spec) = HotkeySpec::parse(&s.hotkey) {
-                        hotkey::set_spec(spec);
+                    if matches!(msg, CtlMsg::CaptureShortcut) {
+                        if let Some(session) = &mut screen {
+                            session.stop(crate::screen::Stop::Cancel);
+                        }
+                    } else if let Ok(spec) = HotkeySpec::parse(&s.hotkey) {
+                        hotkey::set_spec(spec, s.screen_shortcut().unwrap_or_default());
                     }
                     if let Some(rec) = current.take() {
-                        discard(&app, rec);
+                        discard(&app, rec).await;
                     }
                     ptt.set_mode(s.hotkey_mode);
                     deadline = None;
                     continue;
                 }
-                Some(CtlMsg::MicFailed(reason)) => {
+                Some(CtlMsg::MicFailed(_, reason)) => {
                     if let Some(rec) = current.take() {
-                        discard(&app, rec);
+                        discard(&app, rec).await;
                         ptt.reset();
                         deadline = None;
                         overlay::claim(&app, OverlayState::Error { message: tr!("The microphone stopped working: {reason}", "Mikrofon przestał działać: {reason}") });
@@ -118,7 +193,7 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
         match step.action {
             Some(PttAction::Start) => {
                 if let Some(rec) = current.take() {
-                    discard(&app, rec);
+                    discard(&app, rec).await;
                 }
                 match start(&app, at).await {
                     Ok(rec) => current = Some(rec),
@@ -136,7 +211,7 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
             }
             Some(PttAction::Discard) => {
                 if let Some(rec) = current.take() {
-                    discard(&app, rec);
+                    discard(&app, rec).await;
                 }
             }
             None => {}
@@ -161,7 +236,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
     let target = paste::foreground();
 
     let (tx, rx) = mpsc::unbounded_channel();
-    state.recorder.start(tx).await.map_err(|e| tr!("Microphone: {e}", "Mikrofon: {e}"))?;
+    state.recorder.start(tx, true).await.map_err(|e| tr!("Microphone: {e}", "Mikrofon: {e}"))?;
     hotkey::set_recording(true);
 
     let overlay_id = overlay::claim(
@@ -373,7 +448,7 @@ fn stop(app: &AppHandle, rec: Recording, released: Instant) {
     hotkey::set_recording(false);
 }
 
-fn discard(app: &AppHandle, rec: Recording) {
+async fn discard(app: &AppHandle, rec: Recording) {
     // Abort first: closing the audio channel alone would look like a release.
     rec.pipeline.abort();
     rec.meter.abort();
@@ -383,6 +458,9 @@ fn discard(app: &AppHandle, rec: Recording) {
     app.state::<AppState>().recorder.stop();
     overlay::hide_for(app, rec.overlay_id);
     hotkey::set_recording(false);
+    // Interference can be the first part of the screen shortcut. Release
+    // the cancelled pipeline's busy guard before handling its next key.
+    let _ = rec.pipeline.await;
 }
 
 /// Keep TLS connections to the configured providers warm while idle.

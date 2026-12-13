@@ -41,6 +41,20 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 - [ ] Po zablokowaniu stacji (Win+L) i odblokowaniu skrót działa (także sam RightCtrl), modyfikatory się nie „zawieszają”.
 - [ ] „Zmień” zatwierdzony Enterem, potem od razu skrót → nagrywanie startuje (klawisze puszczone w trakcie przechwytywania nie blokują skrótu). Kliknięcie „Zmień” w trakcie nagrywania anuluje to nagranie.
 
+## Ekran i mikrofon
+
+- [ ] Opóźnij rejestrację odbiornika wskaźnika. Przed gotowością skrót nie nagrywa. Po niej widać nagranie lub błąd braku FFmpeg. Poprzedni komunikat nie ukrywa nowego wskaźnika.
+- [ ] Zamień oba skróty jednym zapisem, potem wyłącz film. Zapis samego skrótu filmu podczas dyktowania zachowuje działanie Hold i Toggle. Przy zmianie trybu dyktowania podczas filmu sprawdź od razu zatrzymanie skrótem i osobno Esc. Przy błędzie dyktowania „Zakończ” czeka na zniknięcie komunikatu.
+
+- [ ] Na nowej instalacji i po aktualizacji bez ustawionego skrótu nagrywanie ekranu jest wyłączone. Włącz Ctrl+Shift+F9.
+- [ ] Podczas transkrypcji naciśnij skrót filmu. Nadal widać wynik lub błąd dyktowania. Sprawdź też RightCtrl do dyktowania i RightCtrl+Shift+F9 do nagrania.
+- [ ] Zapis zmiany trybu dyktowania Auto → Hold nie przerywa filmu. Podczas nagrywania pliku nie można przemianować. Wymuś błąd zapisu podczas wyjścia i sprawdź, czy widać komunikat przed zamknięciem.
+- [ ] Przy niezapisanych zmianach „Zmień” blokuje zapis do puszczenia klawisza, Esc lub upływu 10 s. Przytrzymanie przypisywanego skrótu nie rozpoczyna filmu. Zakończenie z zasobnika podczas nagrywania domyka MP4. Zmiana skrótu w trakcie nagrania odrzuca film.
+- [ ] Na testowym pulpicie bez prywatnych danych przytrzymaj Ctrl+Shift+F9. Jest jeden wskaźnik z poziomem głosu. Puść, pokaż ruch kursora na monitorach i odliczaj. Powtórz skrót. Eksplorator zaznacza MP4, przy odtwarzaniu głos i ruch są zgodne. Brak wpisu w historii i wklejenia.
+- [ ] Powtórz ze stopem kliknięciem, potem z Esc (brak nowego pliku). Sprawdź zapis po 5 minutach. W trakcie filmu skrót dyktowania nie uruchamia STT. Po filmie dyktowanie działa.
+- [ ] Zmień skrót, sprawdź odrzucenie konfliktu z dyktowaniem i wyłączenie klawiszem Delete. Bez FFmpeg w PATH i po odłączeniu mikrofonu pojawia się komunikat, a wskaźnik znika.
+- [ ] Wyłącznie z syntetycznym materiałem i za zgodą na wysłanie dodaj MP4 do wątku T3 z agentem na innej maszynie. Sprawdź rozpoznanie obrazu i słów z komentarza.
+
 ## Mikrofon i wskaźnik
 
 - [ ] Wskaźnik pojawia się na dole ekranu, na którym jest aktywne okno, nie zabiera fokusu (kursor tekstowy zostaje w Notatniku), słupki reagują na głos.

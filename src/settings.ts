@@ -40,6 +40,7 @@ function parseDictionary(text: string): DictionaryEntry[] {
 interface Settings {
   ui_language: Lang;
   hotkey: string;
+  screen_hotkey: string;
   hotkey_mode: "auto" | "hold" | "toggle";
   active_mode: string;
   modes: Mode[];
@@ -414,6 +415,7 @@ function fillForm(): void {
   const s = settings;
   $<HTMLSelectElement>("ui_language").value = s.ui_language;
   bindValue("hotkey", s.hotkey);
+  bindValue("screen_hotkey", s.screen_hotkey);
   $<HTMLSelectElement>("hotkey_mode").value = s.hotkey_mode;
   $<HTMLSelectElement>("stt_provider").value = s.stt.provider;
   bindValue("stt_language", s.stt.language);
@@ -455,6 +457,7 @@ function readForm(): Settings {
   const s = structuredClone(settings);
   s.ui_language = $<HTMLSelectElement>("ui_language").value as Lang;
   s.hotkey = $("hotkey").value.trim();
+  s.screen_hotkey = $("screen_hotkey").value.trim();
   s.hotkey_mode = $<HTMLSelectElement>("hotkey_mode").value as Settings["hotkey_mode"];
   s.stt.provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
   s.stt.language = $("stt_language").value.trim();
@@ -1166,9 +1169,16 @@ function keyName(code: string): string | null {
   return null;
 }
 
-function captureHotkey(): void {
-  const btn = $<HTMLButtonElement>("hotkey-capture");
-  const field = $("hotkey");
+let capturingShortcut = false;
+
+function captureHotkey(id: "hotkey" | "screen_hotkey"): void {
+  capturingShortcut = true;
+  $("save").disabled = true;
+  let pending: { code: string; value: string } | undefined;
+  const btn = $<HTMLButtonElement>(id + "-capture");
+  const field = $(id);
+  const other = $<HTMLButtonElement>(id === "hotkey" ? "screen_hotkey-capture" : "hotkey-capture");
+  other.disabled = true;
   const previous = field.value;
   let soloModifier: string | null = null;
   let timer = 0;
@@ -1180,7 +1190,9 @@ function captureHotkey(): void {
     void invoke("set_hotkey_capture", { active: false });
     field.value = value ?? previous;
     btn.textContent = t("change");
+    other.disabled = false;
     btn.disabled = false;
+    capturingShortcut = false;
     updateDirty();
   };
   const onDown = (e: KeyboardEvent) => {
@@ -1188,6 +1200,8 @@ function captureHotkey(): void {
     e.stopPropagation();
     if (e.repeat) return;
     if (e.code === "Escape") return finish(null);
+    if (pending) return;
+    if (id === "screen_hotkey" && e.code === "Delete" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) return finish("");
     if (SIDED[e.code]) {
       // A lone modifier becomes the shortcut if it is released without another key.
       soloModifier = soloModifier === null && !anyModifier(e, e.code) ? SIDED[e.code] : "";
@@ -1200,10 +1214,13 @@ function captureHotkey(): void {
       return;
     }
     const parts = [e.ctrlKey && "Ctrl", e.shiftKey && "Shift", e.altKey && "Alt", e.metaKey && "Win", key];
-    finish(parts.filter(Boolean).join("+"));
+    // Keep the hook paused until release, including auto-repeat.
+    pending = { code: e.code, value: parts.filter(Boolean).join("+") };
+    field.value = pending.value;
   };
   const onUp = (e: KeyboardEvent) => {
     e.preventDefault();
+    if (pending?.code === e.code) return finish(pending.value);
     if (SIDED[e.code] && soloModifier === SIDED[e.code]) finish(soloModifier);
   };
 
@@ -1227,7 +1244,9 @@ function anyModifier(e: KeyboardEvent, code: string): boolean {
   );
 }
 
-$<HTMLButtonElement>("hotkey-capture").addEventListener("click", captureHotkey);
+for (const id of ["hotkey", "screen_hotkey"] as const) {
+  $(id + "-capture").addEventListener("click", () => captureHotkey(id));
+}
 
 // ---------- devices, updates, timings ----------
 
@@ -1843,7 +1862,7 @@ let showsUnsaved = false;
 function updateDirty(): void {
   if (!settings) return;
   const dirty = JSON.stringify(readForm()) !== baseline;
-  $<HTMLButtonElement>("save").disabled = !dirty;
+  $<HTMLButtonElement>("save").disabled = capturingShortcut || !dirty;
   document.querySelector("footer")?.classList.toggle("dirty", dirty);
   if (dirty) status("save-status", t("unsaved"));
   else if (showsUnsaved) status("save-status", "");
@@ -1862,16 +1881,18 @@ document.addEventListener("change", updateDirty);
 const overviewInputs = (s: Settings) => JSON.stringify([s.stt, s.llm, s.modes.map((m) => [m.post_process, m.llm_model])]);
 
 $<HTMLButtonElement>("save").addEventListener("click", async () => {
+  if (capturingShortcut) return;
   const btn = $<HTMLButtonElement>("save");
   btn.disabled = true;
   try {
     const before = overviewInputs(settings);
     const languageBefore = settings.ui_language;
-    settings = await invoke<Settings>("save_settings", { settings: readForm() });
+    const saved = await invoke<{ settings: Settings; warning: string | null }>("save_settings", { settings: readForm() });
+    settings = saved.settings;
     fillForm();
     renderTiles();
     markSaved();
-    status("save-status", t("saved"));
+    status("save-status", saved.warning ?? t("saved"), saved.warning !== null);
     // A language change starts a fresh update check, worded in the new language.
     if (settings.ui_language !== languageBefore) {
       showUpdate((await invoke<Snapshot>("get_snapshot")).update);

@@ -53,7 +53,7 @@ hook klawiatury (WH_KEYBOARD_LL) → mikrofon (WASAPI, 16 kHz mono, 300 ms sprze
 ## Co potrafi
 
 **Dyktowanie**
-- Jeden globalny skrót, domyślnie `Ctrl+Shift+Space`: przytrzymaj (push-to-talk) albo stuknij dwa
+- Globalny skrót dyktowania, domyślnie `Ctrl+Shift+Space`: przytrzymaj (push-to-talk) albo stuknij dwa
   razy (nagrywanie bez trzymania). Może to być sam modyfikator, np. `RightCtrl`. Escape anuluje.
 - Krótkie piknięcie na początku i końcu nagrania, wskaźnik nagrywania z poziomem dźwięku, który
   nie zabiera fokusu. Kliknięcie w niego kończy dyktowanie, a w nazwę trybu przełącza tryb.
@@ -120,11 +120,29 @@ Pierwsze uruchomienie:
 2. Przytrzymaj `Ctrl+Shift+Space` w dowolnym polu tekstowym, powiedz coś i puść.
 3. Opcjonalnie włącz „Uruchamiaj z Windows” (menu ikony w zasobniku albo strona „Ogólne”).
 
+## Nagranie ekranu z komentarzem dla T3
+
+1. Na Windows 10/11 dodaj do `PATH` folder z `ffmpeg.exe` (FFmpeg 7.1 lub nowszy z gdigrab, libx264 i AAC)
+   i uruchom HyperRust ponownie. Samo dyktowanie nie wymaga FFmpeg. Skrót nagrywania jest domyślnie
+   wyłączony. W „Skrótach” przy „Ekran i mikrofon” wybierz „Zmień”, naciśnij np. `Ctrl+Shift+F9` i zapisz.
+2. Ukryj prywatne okna i powiadomienia na **wszystkich monitorach**. Naciśnij wybrany skrót.
+   Gdy zobaczysz „Ekran + mikrofon”, pokaż problem i opisz go do mikrofonu wybranego w HyperRust.
+   Dźwięk systemowy nie jest nagrywany. Na ten czas dyktowanie jest wstrzymane.
+3. Ten sam skrót lub kliknięcie wskaźnika kończy nagranie. Po 5 minutach zapis następuje automatycznie.
+   Esc w dowolnej aplikacji lub rozpoczęcie zmiany skrótu odrzuca nagranie. Skrót wyłączysz przez „Zmień” → Delete → „Zapisz”.
+   Zamknięcie HyperRust z zasobnika kończy zapis. Po błędzie kodowania w folderze może pozostać częściowy film.
+4. Eksplorator zaznaczy lokalny MP4 w `%LOCALAPPDATA%\HyperRust\Recordings`. Odtwórz go i sprawdź treść.
+   HyperRust nie wysyła filmu ani komentarza do rozpoznawania mowy, historii ani T3.
+5. Na komputerze z nagraniem otwórz w T3 wątek docelowego środowiska i przeciągnij **plik** do wiadomości.
+   Poczekaj na załadowanie załącznika i wyślij np. „Przeanalizuj obraz i komentarz, podaj znaczniki czasu”.
+   Sama ścieżka Windows nie wystarczy agentowi na innym komputerze. Jeśli serwer odrzuca załącznik,
+   przenieś plik ręcznie do prywatnego katalogu poza repozytorium na komputerze agenta i podaj tamtejszą ścieżkę.
+
 ## Prywatność
 
 - Klucze są wyłącznie w Menedżerze poświadczeń Windows (usługa `HyperRust`), nigdy w pliku
   ustawień. Każdy klucz trafia tylko do swojego dostawcy.
-- Nagranie idzie do wybranego dostawcy rozpoznawania mowy, a transkrypcja do wybranego wykonawcy
+- Nagranie dyktowania idzie do wybranego dostawcy rozpoznawania mowy, a transkrypcja do wybranego wykonawcy
   post-processingu. Historia dyktowań zostaje w `%LOCALAPPDATA%\HyperRust\logs\history.jsonl`;
   tylko gdy historia jest włączona i wypełnisz pole „Serwer historii”, najnowsze wpisy idą też na ten
   adres. Dziennik aplikacji nie zawiera dyktowanego tekstu. Po awarii aplikacja wysyła też raport

@@ -99,7 +99,7 @@ function render(s: OverlayState): void {
   }
 }
 
-void listen<OverlayState>("overlay-state", (e) => render(e.payload));
+void listen<OverlayState>("overlay-state", (e) => render(e.payload)).then(() => invoke("overlay_ready"));
 // Like the shortcut's stop press. In other states overlay.rs lets clicks
 // through to the window below.
 pill.addEventListener("click", () => {

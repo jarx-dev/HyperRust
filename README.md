@@ -49,7 +49,7 @@ keyboard hook (WH_KEYBOARD_LL) → microphone (WASAPI, 16 kHz mono, 300 ms from 
 ## Features
 
 **Dictation**
-- One global hotkey, `Ctrl+Shift+Space` by default: hold it (push-to-talk) or double-tap it
+- Global dictation hotkey, `Ctrl+Shift+Space` by default: hold it (push-to-talk) or double-tap it
   (recording without holding). It can be a lone modifier, e.g. `RightCtrl`. Escape cancels.
 - A short beep at the start and end of the recording, and a recording indicator with a level meter
   that doesn't steal focus. Click it to finish dictating, or click the mode name to switch modes.
@@ -120,11 +120,29 @@ First run:
 3. Optionally turn on "Start with Windows", in the tray icon menu or on the
    "General" page.
 
+## Narrated screen recordings for T3
+
+1. On Windows 10/11 add the folder containing `ffmpeg.exe` (FFmpeg 7.1 or later with gdigrab, libx264 and AAC) to
+   `PATH` and restart HyperRust. Dictation works without FFmpeg. Screen recording is off by default.
+   Open Shortcuts → Screen and microphone → Change, press a combination such as `Ctrl+Shift+F9` and save.
+2. Hide private windows and notifications on **all monitors**. Press your chosen shortcut.
+   When “Screen + mic” appears, demonstrate the problem and speak into the microphone selected
+   in HyperRust. Dictation pauses during capture. System audio is excluded.
+3. Press the shortcut again or click the indicator to save. Recording stops and saves after
+   5 minutes. Esc in any app or starting shortcut capture discards the recording. Disable it with Change → Delete → Save.
+   Quitting from the tray finishes saving. An encoding error may leave a partial movie in the folder.
+4. Explorer selects the MP4 in `%LOCALAPPDATA%\HyperRust\Recordings`. Play it back and check its contents.
+   HyperRust never sends the video or narration to speech recognition, history or T3.
+5. On the recording PC, open the target environment's T3 thread and drag the **file** into the composer.
+   Wait for the upload, then send a message such as “Review the video and narration with timestamps.”
+   A remote agent cannot use a local Windows path. If the server rejects the attachment, manually
+   transfer it to a private folder outside Git on the agent's machine and share that path.
+
 ## Privacy
 
 - Keys are stored only in the Windows Credential Manager (service `HyperRust`), never in the
   settings file. Each key goes only to its own provider.
-- The recording goes to the speech-recognition provider you chose, and the transcript goes to the
+- Dictated audio goes to the speech-recognition provider you chose, and the transcript goes to the
   post-processing backend you chose. Dictation history stays in
   `%LOCALAPPDATA%\HyperRust\logs\history.jsonl`; only when history is on and you fill in "History
   server" are the newest entries also sent to that address. The application log contains no dictated
