@@ -211,6 +211,13 @@
               <label class="set-text" for="screen_cursor_trail"><b data-t="cursorTrail"></b><small data-t="cursorTrailHint"></small></label>
               <input type="checkbox" class="switch" role="switch" id="screen_cursor_trail" />
             </div>
+            <div class="set" id="trail-duration" hidden>
+              <label class="set-text" for="screen_trail_ms"><b id="trail-label" data-t="trailDuration"></b><small data-t="trailDurationHint" id="trail-hint"></small></label>
+              <div class="ctl">
+                <input type="range" id="screen_trail_ms" min="200" max="2000" step="100" value="700" aria-labelledby="trail-label" aria-describedby="trail-hint" />
+                <output id="trail-value" for="screen_trail_ms"></output>
+              </div>
+            </div>
             <div class="set">
               <label class="set-text" for="screen_subtitles"><b data-t="screenSubtitles"></b><small data-t="screenSubtitlesHint"></small></label>
               <input type="checkbox" class="switch" role="switch" id="screen_subtitles" />

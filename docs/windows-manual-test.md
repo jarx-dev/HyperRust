@@ -53,7 +53,9 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 - [ ] Zakończ SRT podczas otwierania mikrofonu do dyktowania. Po dyktowaniu bez mowy sprawdź wynik SRT i możliwość ponownego nagrywania filmu.
 - [ ] Na atrapach STT sprawdź brak słownika, pięć minut krótkich fraz (do 60 żądań, po dwa naraz poza ElevenLabs) i zatrzymanie kolejnych wysyłek po zmianie modelu, usunięciu klucza lub wyłączeniu napisów.
 
-- [ ] Z włączonym „Wyróżnij kursor” przesuń mysz między monitorami o różnym DPI (także w lewo od głównego). Na pulpicie i w MP4 czerwona smuga znika po 0,7 s bez ruchu. Kliknięcie lewym, prawym lub środkowym przyciskiem daje jeden puls nawet przy przytrzymaniu. Sprawdź przeciąganie, fokus i kliknięcie wskaźnika Stop.
+- [ ] Z domyślnym czasem i włączonym „Wyróżnij kursor” przesuń mysz między monitorami o różnym DPI (także w lewo od głównego). Na pulpicie i w MP4 czerwona smuga znika po 0,7 s bez ruchu. Kliknięcie lewym, prawym lub środkowym przyciskiem daje jeden puls nawet przy przytrzymaniu. Sprawdź przeciąganie, fokus i kliknięcie wskaźnika Stop.
+- [ ] W „Skrótach” sprawdź suwak czasu zanikania klawiszami Home, End i strzałkami. Zapisz 0,2 s i 2,0 s, otwórz ustawienia ponownie i sprawdź każdy wariant na pulpicie oraz w MP4. Puls kliknięcia trwa tyle samo. Wyłączenie wyróżnienia ukrywa suwak i zachowuje wartość. Zmiana w trakcie filmu dotyczy następnego nagrania.
+- [ ] Porównaj obciążenie CPU wątku cursor-trail i płynność MP4 przy 0,7 s oraz 2,0 s. W obu próbach przez 10 s zataczaj szybkie koła w tym samym obszarze pulpitu. Sprawdź, czy film nie gubi klatek.
 - [ ] Sprawdź szybkie stuknięcie w touchpad i dwuklik, a także ruch po przekątnej 4K zakończony kliknięciem. Po krótkiej pauzie kolejny ruch zostawia świeżą smugę.
 - [ ] Kliknij od razu po pojawieniu się „Ekran + mikrofon”, potem w odległym punkcie i porusz myszą. Oba pulsy i nowy ślad mogą być widoczne równocześnie. Esc działa też podczas uruchamiania efektu.
 - [ ] Po zapisie, Esc, awarii kodera i podczas samego dyktowania efektu nie ma. Wyłącz opcję, zapisz, uruchom ponownie i sprawdź brak efektu także w kolejnym MP4.

@@ -348,7 +348,7 @@ button {
   color: inherit;
 }
 
-input:not([type="checkbox"]):not([type="radio"]),
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 select,
 textarea {
   box-sizing: border-box;
@@ -368,6 +368,13 @@ textarea {
   line-height: 1.45;
 }
 
+#trail-value {
+  min-width: 4em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+input[type="range"],
 input[type="radio"] {
   accent-color: var(--accent);
 }

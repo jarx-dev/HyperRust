@@ -1,8 +1,6 @@
-//! Short-lived cursor marks in physical desktop pixels. Keep only the visible
-//! fraction of a second in memory. Nothing is written alongside the MP4.
+//! Short-lived cursor marks in physical desktop pixels. Nothing is written alongside the MP4.
 use std::collections::VecDeque;
 
-const FADE: u64 = 700;
 const PULSE: u64 = 450;
 const PAD: i32 = 44;
 
@@ -16,13 +14,24 @@ struct Mark {
     from: Option<(i32, i32)>,
 }
 
-#[derive(Default)]
 struct Trail {
+    fade_ms: u64,
     marks: VecDeque<Mark>,
     last: Option<(i32, i32)>,
 }
 
+#[cfg(test)]
+impl Default for Trail {
+    fn default() -> Self {
+        Self::new(700)
+    }
+}
+
 impl Trail {
+    fn new(fade_ms: u64) -> Self {
+        Self { fade_ms, marks: VecDeque::new(), last: None }
+    }
+
     fn click(&mut self, x: i32, y: i32, ms: u64) {
         self.marks.push_back(Mark {
             x,
@@ -34,7 +43,7 @@ impl Trail {
 
     fn sample(&mut self, x: i32, y: i32, ms: u64) {
         self.marks
-            .retain(|p| ms - p.ms < if p.from.is_some() { FADE } else { PULSE });
+            .retain(|p| ms - p.ms < if p.from.is_some() { self.fade_ms } else { PULSE });
         if let Some((mut px, mut py)) = self.last.replace((x, y)).filter(|&p| p != (x, y)) {
             // A single jump across a virtual desktop can exceed the bitmap budget.
             while !fits(
@@ -56,7 +65,7 @@ impl Trail {
     // One bounded motion bitmap plus a tiny independent bitmap per pulse.
     // Distance between clicks never affects memory use or the motion history.
     fn layers(&self) -> impl Iterator<Item = Trail> + '_ {
-        let mut motion = Trail::default();
+        let mut motion = Trail::new(self.fade_ms);
         motion
             .marks
             .extend(self.marks.iter().filter(|p| p.from.is_some()).copied());
@@ -73,6 +82,7 @@ impl Trail {
             .filter(|p| p.from.is_none())
             .take(32)
             .map(|&p| Trail {
+                fade_ms: self.fade_ms,
                 marks: VecDeque::from([p]),
                 last: None,
             });
@@ -116,7 +126,7 @@ impl Trail {
             if let Some((px, py)) = p.from {
                 let (dx, dy) = (p.x - px, p.y - py);
                 let steps = dx.abs().max(dy.abs());
-                let fade = 1.0 - age as f32 / FADE as f32;
+                let fade = 1.0 - age as f32 / self.fade_ms as f32;
                 for i in 0..=steps {
                     let f = i as f32 / steps as f32;
                     circle(
@@ -142,6 +152,7 @@ fn fits(w: u32, h: u32) -> bool {
 #[cfg(windows)]
 pub(super) fn start(
     ready: tokio::sync::oneshot::Sender<()>,
+    fade_ms: u64,
 ) -> (
     std::sync::mpsc::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
@@ -151,7 +162,7 @@ pub(super) fn start(
     if let Err(e) = std::thread::Builder::new()
         .name("cursor-trail".into())
         .spawn(move || {
-            if let Err(e) = platform::run(rx, ready) {
+            if let Err(e) = platform::run(rx, ready, fade_ms) {
                 tracing::warn!("Nie udało się wyświetlić smugi kursora: {e}");
             }
             let _ = done.send(());
@@ -224,7 +235,7 @@ mod platform {
         }
     }
 
-    pub(super) fn run(stop: Receiver<()>, ready: tokio::sync::oneshot::Sender<()>) -> Result<()> {
+    pub(super) fn run(stop: Receiver<()>, ready: tokio::sync::oneshot::Sender<()>, fade_ms: u64) -> Result<()> {
         let start = Instant::now();
         let (tx, rx) = mpsc::sync_channel(64);
         std::thread::scope(|scope| {
@@ -232,7 +243,7 @@ mod platform {
             std::thread::Builder::new()
                 .name("cursor-clicks".into())
                 .spawn_scoped(scope, move || clicks(tx, quit, ready))?;
-            let result = render(stop, rx, start);
+            let result = render(stop, rx, start, fade_ms);
             drop(shutdown);
             result
         })
@@ -281,9 +292,10 @@ mod platform {
         stop: Receiver<()>,
         clicks: Receiver<(POINT, Instant)>,
         start: Instant,
+        fade_ms: u64,
     ) -> Result<()> {
         unsafe {
-            let mut trail = Trail::default();
+            let mut trail = Trail::new(fade_ms);
             let mut windows = Vec::new();
             let mut msg = MSG::default();
             while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(16))
@@ -329,7 +341,7 @@ mod platform {
                     }
                     windows.truncate(count);
                 } else {
-                    trail = Trail::default();
+                    trail = Trail::new(fade_ms);
                     clicks.try_iter().take(64).for_each(drop);
                     windows.clear();
                 }
@@ -430,6 +442,23 @@ mod tests {
             })
             .max()
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn duration_controls_stroke_opacity_and_expiry_but_not_clicks() {
+        for duration in [200, 700, 2000] {
+            let mut trail = Trail::new(duration);
+            trail.sample(0, 0, 0);
+            trail.sample(50, 0, 10);
+            trail.click(150, 0, 10);
+            let half = 10 + duration / 2;
+            trail.sample(50, 0, half);
+            assert_eq!(pixel(&trail, half, 25, 0) >> 24, 122);
+            assert_eq!(trail.layers().count(), if duration / 2 < PULSE { 2 } else { 1 });
+            trail.sample(50, 0, 10 + duration);
+            assert_eq!(pixel(&trail, 10 + duration, 25, 0), 0);
+            assert_eq!(trail.layers().count(), usize::from(duration < PULSE));
+        }
     }
 
     #[test]

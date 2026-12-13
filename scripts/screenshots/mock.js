@@ -26,6 +26,7 @@
     "hotkey": "Ctrl+Shift+Space",
     "screen_hotkey": "",
     "screen_cursor_trail": true,
+    "screen_trail_ms": 700,
     "screen_subtitles": false,
     "hotkey_mode": "auto",
     "keep_connections_warm": true,
