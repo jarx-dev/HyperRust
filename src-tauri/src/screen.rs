@@ -15,6 +15,9 @@ use crate::controller::CtlMsg;
 use crate::overlay::{self, OverlayState};
 use crate::state::AppState;
 
+#[cfg(any(windows, test))]
+mod trail;
+
 #[derive(Debug)]
 pub enum Stop {
     TooEarly,
@@ -257,18 +260,33 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
         while samples.try_recv().is_ok() {}
         let audio = pump(samples, pipe);
         tokio::pin!(audio);
+        #[cfg(windows)]
+        let mut trail_finished = None;
         let reason = match startup {
             Ok(()) => {
-                overlay::set_for(
-                    &app,
-                    id,
-                    OverlayState::Recording {
-                        mode: tr!("Screen + mic · Stop", "Ekran + mikrofon · Stop"),
-                        lang: state.settings().ui_language,
-                        switchable: false,
-                    },
-                );
+                // Drop the stop sender on every exit, then wait for the trail
+                // window and click listener to close before ending the session.
+                #[cfg(windows)]
+                let (ready, listener) = oneshot::channel();
+                #[cfg(windows)]
+                let _trail = state.settings().screen_cursor_trail.then(move || trail::start(ready)).map(|(stop, finished)| {
+                    trail_finished = Some(finished);
+                    stop
+                });
                 let meter = async {
+                    // Await hook installation alongside audio, cancellation and
+                    // encoder exit. A failed or slow effect cannot block capture.
+                    #[cfg(windows)]
+                    let _ = timeout(Duration::from_millis(500), listener).await;
+                    overlay::set_for(
+                        &app,
+                        id,
+                        OverlayState::Recording {
+                            mode: tr!("Screen + mic · Stop", "Ekran + mikrofon · Stop"),
+                            lang: state.settings().ui_language,
+                            switchable: false,
+                        },
+                    );
                     let mut tick = tokio::time::interval(Duration::from_millis(80));
                     loop {
                         tick.tick().await;
@@ -322,6 +340,14 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
             Stop::Failed => Err(encode_error()),
         };
         drain.abort();
+        if result.is_err() {
+            // Cancellation must stop desktop capture independently of GDI.
+            let _ = child.kill().await;
+        }
+        #[cfg(windows)]
+        if let Some(finished) = trail_finished {
+            let _ = finished.await;
+        }
         match result {
             Ok(()) => {
                 drop(output);
@@ -341,7 +367,6 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
                 overlay::set_for(&app, id, status);
             }
             Err(mut message) => {
-                let _ = child.kill().await;
                 // Keep recoverable fragments on a failed save. Only delete
                 // our own file on explicit discard or if nothing was written.
                 if matches!(reason, Stop::Cancel | Stop::TooEarly) || output.metadata().is_ok_and(|m| m.len() == 0) {

@@ -41,6 +41,7 @@ interface Settings {
   ui_language: Lang;
   hotkey: string;
   screen_hotkey: string;
+  screen_cursor_trail: boolean;
   hotkey_mode: "auto" | "hold" | "toggle";
   active_mode: string;
   modes: Mode[];
@@ -416,6 +417,7 @@ function fillForm(): void {
   $<HTMLSelectElement>("ui_language").value = s.ui_language;
   bindValue("hotkey", s.hotkey);
   bindValue("screen_hotkey", s.screen_hotkey);
+  bindCheck("screen_cursor_trail", s.screen_cursor_trail);
   $<HTMLSelectElement>("hotkey_mode").value = s.hotkey_mode;
   $<HTMLSelectElement>("stt_provider").value = s.stt.provider;
   bindValue("stt_language", s.stt.language);
@@ -458,6 +460,7 @@ function readForm(): Settings {
   s.ui_language = $<HTMLSelectElement>("ui_language").value as Lang;
   s.hotkey = $("hotkey").value.trim();
   s.screen_hotkey = $("screen_hotkey").value.trim();
+  s.screen_cursor_trail = $("screen_cursor_trail").checked;
   s.hotkey_mode = $<HTMLSelectElement>("hotkey_mode").value as Settings["hotkey_mode"];
   s.stt.provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
   s.stt.language = $("stt_language").value.trim();

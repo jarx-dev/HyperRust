@@ -128,6 +128,10 @@ First run:
 2. Hide private windows and notifications on **all monitors**. Press your chosen shortcut.
    When “Screen + mic” appears, demonstrate the problem and speak into the microphone selected
    in HyperRust. Dictation pauses during capture. System audio is excluded.
+   By default, a red trail follows the cursor for 0.7 seconds and a ring pulses on each click,
+   both on the desktop and in the video. Large cursor movements can shorten the trail.
+   To disable these effects, turn off “Highlight the cursor”
+   in Shortcuts and save before starting the recording.
 3. Press the shortcut again or click the indicator to save. Recording stops and saves after
    5 minutes. Esc in any app or starting shortcut capture discards the recording. Disable it with Change → Delete → Save.
    Quitting from the tray finishes saving. An encoding error may leave a partial movie in the folder.
