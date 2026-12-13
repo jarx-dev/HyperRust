@@ -140,18 +140,25 @@ Pierwsze uruchomienie do dyktowania (jeśli chcesz tylko nagrać film, przejdź 
   Film nagrasz bez internetu, klucza API, T3 i konkretnego modelu AI.
   Bez klucza do rozpoznawania mowy HyperRust otwiera ustawienia przy starcie. Możesz od razu przejść do **Skrótów**.
 - **FFmpeg 7.1 lub nowszy** z obsługą `gdigrab`, `libx264` i `aac` jest potrzebny tylko do filmów.
-  HyperRust go nie zawiera. Pobierz [wersję FFmpeg dla Windows](https://ffmpeg.org/download.html#build-windows),
+  Przypisz skrót w **Skróty → Ekran i mikrofon**. HyperRust sprawdzi FFmpeg bez nagrywania.
+  Jeśli go brakuje, kliknij **Zainstaluj FFmpeg**. WinGet pobierze i zainstaluje pakiet
+  `Gyan.FFmpeg` na Twoim koncie Windows od razu po kliknięciu, niezależnie od zapisu skrótu.
+  Poczekaj na wynik sprawdzenia i zapisz skrót.
+  Jeśli WinGet jest niedostępny lub sprawdzenie się nie powiedzie, pobierz [wersję FFmpeg dla Windows](https://ffmpeg.org/download.html#build-windows),
   rozpakuj ją i w oknie **Zmienne środowiskowe** dodaj do zmiennej użytkownika `Path` pełną
-  ścieżkę folderu z `ffmpeg.exe` (zwykle `bin`). Zakończ HyperRust z zasobnika i uruchom ponownie.
+  ścieżkę folderu z `ffmpeg.exe` (zwykle `bin`). Zastąp poprzednią wersję lub umieść nowy
+  folder przed nią w PATH. Zakończ HyperRust z zasobnika i uruchom ponownie.
 - **Opcjonalne napisy SRT** wymagają internetu i klucza API dostawcy wybranego w sekcji
   **Rozpoznawanie mowy**. Wpisz go w **Kluczach API**. W polu **Rozpoznawanie mowy → Język**
   domyślnie jest polski (`pl`), także w angielskim interfejsie. Dla angielskiego wpisz `en`,
   a dla automatycznego wykrywania wyczyść pole. Zapisz zmiany. Włącz napisy tylko wtedy,
   gdy zgadzasz się na wysłanie dźwięku.
 
-HyperRust szuka `ffmpeg.exe` w `PATH` dopiero przy rozpoczęciu nagrania i wtedy zgłasza brak pliku.
-Przy uruchamianiu aplikacji i zapisie skrótu nie sprawdza wersji ani kodeków.
-W nowym oknie PowerShell sprawdź ścieżkę i wersję, a potem obecność `gdigrab`, `libx264` i `aac`:
+Jeśli masz przypisany skrót nagrywania, otwarcie **Skrótów** ponownie sprawdza FFmpeg.
+Komunikat o błędzie instalacji lub potrzebie restartu pozostaje do kliknięcia **Sprawdź ponownie** lub ponownego uruchomienia HyperRust.
+Gdy przy próbie nagrania brakuje FFmpeg, HyperRust otwiera tę stronę. Niczego nie instaluje bez zgody.
+Po ręcznej instalacji kliknij **Sprawdź ponownie**. Możesz też w nowym oknie PowerShell
+sprawdzić ścieżkę, wersję i obecność `gdigrab`, `libx264` i `aac`:
 
 ```powershell
 where.exe ffmpeg.exe

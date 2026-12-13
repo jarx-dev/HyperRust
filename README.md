@@ -137,17 +137,24 @@ First run for dictation (for video only, skip to [screen recording](#narrated-sc
   You can record offline without an API key, T3 or a particular AI model. Without a speech
   recognition key, HyperRust opens settings at startup. You can go straight to **Shortcuts**.
 - **FFmpeg 7.1 or newer** with `gdigrab`, `libx264` and `aac` is required only for video.
-  HyperRust doesn't bundle it. Download a [Windows build of FFmpeg](https://ffmpeg.org/download.html#build-windows),
+  Assign a shortcut under **Shortcuts → Screen and microphone**. HyperRust checks FFmpeg
+  without recording. If it's missing, click **Install FFmpeg** to download and install
+  `Gyan.FFmpeg` for your account using WinGet. This starts immediately, independently of
+  saving the shortcut. Wait for the check to finish, then save your shortcut.
+  If WinGet is unavailable or the check fails, download a [Windows build of FFmpeg](https://ffmpeg.org/download.html#build-windows),
   extract it and add the full path of the folder containing `ffmpeg.exe` (usually `bin`) to your
-  user `Path` under **Environment Variables** in Windows. Quit HyperRust from the tray and relaunch it.
+  user `Path` under **Environment Variables** in Windows. Replace any older version or put
+  the new folder before it in PATH. Quit HyperRust from the tray and relaunch it.
 - **Optional SRT subtitles** require internet access and an API key under **API keys** for
   the provider selected in **Speech recognition**. Under **Speech recognition → Language**,
   the default is Polish (`pl`) even with the English interface. Set `en` for English or clear
   the field for automatic detection, then save. Only enable subtitles if you agree to send audio.
 
-HyperRust looks for `ffmpeg.exe` on `PATH` when you start a recording. It reports a missing file
-then. Launching HyperRust or saving the shortcut doesn't check the version or codecs.
-In a new PowerShell window, check the path and version, then look for `gdigrab`, `libx264` and `aac`:
+With a shortcut assigned, opening **Shortcuts** checks FFmpeg again. A failed installation
+or restart prompt stays visible until you click **Check again** or restart HyperRust. If FFmpeg is missing
+when you try to record, HyperRust opens that page. Nothing is installed automatically.
+Use **Check again** after a manual installation. You can also check from PowerShell.
+In a new window, check the path and version, then look for `gdigrab`, `libx264` and `aac`:
 
 ```powershell
 where.exe ffmpeg.exe

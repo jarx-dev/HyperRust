@@ -10,6 +10,7 @@ mod balances;
 mod commands;
 mod controller;
 mod crash_report;
+mod ffmpeg;
 mod history;
 mod hotkey;
 mod logging;
@@ -98,6 +99,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            ffmpeg::check_ffmpeg,
+            ffmpeg::install_ffmpeg,
             commands::save_settings,
             commands::set_secret,
             commands::delete_secret,

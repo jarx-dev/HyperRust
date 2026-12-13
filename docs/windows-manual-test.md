@@ -66,7 +66,12 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 - [ ] Przy niezapisanych zmianach „Zmień” blokuje zapis do puszczenia klawisza, Esc lub upływu 10 s. Przytrzymanie przypisywanego skrótu nie rozpoczyna filmu. Zakończenie z zasobnika podczas nagrywania domyka MP4. Zmiana skrótu w trakcie nagrania odrzuca film.
 - [ ] Na testowym pulpicie bez prywatnych danych przytrzymaj Ctrl+Shift+F9. Jest jeden wskaźnik z poziomem głosu. Puść, pokaż ruch kursora na monitorach i odliczaj. Powtórz skrót. Eksplorator zaznacza MP4, przy odtwarzaniu głos i ruch są zgodne. Brak wpisu w historii i wklejenia.
 - [ ] Powtórz ze stopem kliknięciem, potem z Esc (brak nowego pliku). Sprawdź zapis po 5 minutach. W trakcie filmu skrót dyktowania nie uruchamia STT. Po filmie dyktowanie działa.
-- [ ] Zmień skrót, sprawdź odrzucenie konfliktu z dyktowaniem i wyłączenie klawiszem Delete. Bez FFmpeg w PATH i po odłączeniu mikrofonu pojawia się komunikat, a wskaźnik znika.
+- [ ] Zmień skrót, sprawdź odrzucenie konfliktu z dyktowaniem i wyłączenie klawiszem Delete. Bez FFmpeg i po odłączeniu mikrofonu pojawia się komunikat, a wskaźnik znika.
+- [ ] Bez FFmpeg przypisz skrót. Sam wybór i zapis nie instalują pakietu. Naciśnięcie zapisanego skrótu otwiera „Skróty”. Sprawdź PL/EN, brak WinGet, brak sieci, ręczne pobieranie i „Sprawdź ponownie”.
+- [ ] Na testowym koncie z WinGet wybierz „Zainstaluj FFmpeg”. Nie można uruchomić instalacji dwukrotnie. Zweryfikuj Gyan.FFmpeg w zakresie użytkownika, wynik automatycznej kontroli i próbny MP4. Sprawdź też starsze FFmpeg i wersję bez libx264.
+- [ ] Podczas instalacji naciśnij skrót filmu (nagranie nie rusza), zamknij ustawienia i otwórz ponownie Skróty z zapisanym skrótem. Kontrola powinna pokazać wynik po zakończeniu WinGet, także przy błędzie. Delete ukrywa kontrolę po zakończeniu.
+- [ ] Sprawdź dwa katalogi PATH ze starszą i nowszą wersją w obu kolejnościach. Sprawdź też wpis z %LOCALAPPDATA% dodany do Path użytkownika po starcie, bez dowiązania WinGet.
+- [ ] Zmień zakładkę i język podczas instalacji. Błąd lub prośba o restart zostają do ręcznej kontroli. Przy niedostępnym dysku w PATH przekroczenie czasu kontroli nie proponuje instalacji i można dalej dyktować.
 - [ ] Wyłącznie z syntetycznym materiałem i za zgodą na wysłanie dodaj MP4 do wątku T3 z agentem na innej maszynie. Sprawdź rozpoznanie obrazu i słów z komentarza.
 
 ## Mikrofon i wskaźnik
