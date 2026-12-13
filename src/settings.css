@@ -247,6 +247,12 @@ h2 {
   display: none;
 }
 
+#ffmpeg-setup .ctl {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .set > input:not([type="checkbox"]),
 .set > select,
 .ctl > select {

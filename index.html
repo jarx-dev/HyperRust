@@ -196,6 +196,17 @@
                 <button type="button" id="screen_hotkey-capture" aria-labelledby="screen_hotkey-capture screen-label" data-t="change"></button>
               </div>
             </div>
+            <div class="set" id="ffmpeg-setup" hidden>
+              <span class="set-text" role="status" aria-live="polite">
+                <b id="ffmpeg-state"></b>
+                <small id="ffmpeg-hint"></small>
+              </span>
+              <div class="ctl">
+                <button type="button" id="ffmpeg-manual" class="link" data-link="ffmpeg" data-t="ffmpegManual" hidden></button>
+                <button type="button" id="ffmpeg-check" data-t="ffmpegCheck"></button>
+                <button type="button" id="ffmpeg-install" data-t="ffmpegInstall" aria-describedby="ffmpeg-hint" hidden></button>
+              </div>
+            </div>
             <div class="set">
               <label class="set-text" for="screen_cursor_trail"><b data-t="cursorTrail"></b><small data-t="cursorTrailHint"></small></label>
               <input type="checkbox" class="switch" role="switch" id="screen_cursor_trail" />

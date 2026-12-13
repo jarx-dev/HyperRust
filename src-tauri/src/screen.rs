@@ -39,20 +39,6 @@ impl Session {
     }
 }
 
-fn encoder() -> Result<PathBuf, String> {
-    // Never implicitly search the working directory for an executable.
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("ffmpeg.exe"))
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            tr!(
-                "Install FFmpeg on PATH and restart HyperRust",
-                "Dodaj FFmpeg do PATH i uruchom HyperRust ponownie"
-            )
-        })
-}
-
 fn encode(cmd: &mut Command, output: std::fs::File) {
     cmd.args([
         "-f",
@@ -211,7 +197,13 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
     let busy = state
         .try_begin_dictation()
         .ok_or_else(|| tr!("Update in progress", "Trwa aktualizacja"))?;
-    let mut cmd = Command::new(encoder()?);
+    let encoder = crate::ffmpeg::find().await.map_err(|_| {
+        tr!("Could not check FFmpeg. Try again.", "Nie udało się sprawdzić FFmpeg. Spróbuj ponownie.")
+    })?.ok_or_else(|| {
+        crate::tray::open_page(app, "shortcuts");
+        tr!("FFmpeg missing. See Shortcuts.", "Brak FFmpeg. Otwórz Skróty.")
+    })?;
+    let mut cmd = Command::new(encoder);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     cmd.args([

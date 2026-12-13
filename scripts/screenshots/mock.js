@@ -281,6 +281,8 @@
       callbacks.delete(id);
     },
     async invoke(cmd, args) {
+      if (cmd === "check_ffmpeg") return window.MOCK_FFMPEG ?? "missing";
+      if (cmd === "install_ffmpeg") return (window.MOCK_FFMPEG = "ready");
       if (cmd === "save_settings") return { settings: args.settings, warning: null };
       if (cmd === "plugin:event|listen") {
         callbacks.get(args.handler).event = args.event;

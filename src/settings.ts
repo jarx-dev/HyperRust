@@ -1175,6 +1175,49 @@ function keyName(code: string): string | null {
   return null;
 }
 
+const ffmpegLabels = {
+  checking: "ffmpegChecking", ready: "ffmpegReady", missing: "ffmpegMissing",
+  no_winget: "ffmpegNoWinget", incompatible: "ffmpegIncompatible",
+  installing: "ffmpegInstalling", failed: "ffmpegFailed", restart: "ffmpegRestart",
+  check_failed: "ffmpegCheckFailed",
+} as const satisfies Record<string, Key>;
+type FfmpegStatus = keyof typeof ffmpegLabels;
+let ffmpegStatus: FfmpegStatus = "checking";
+let ffmpegBusy = false;
+
+function renderFfmpeg(): void {
+  const missing = ffmpegStatus === "missing";
+  $("ffmpeg-setup").hidden = !$("screen_hotkey").value && ffmpegStatus !== "installing";
+  $("ffmpeg-state").textContent = t(ffmpegLabels[ffmpegStatus]);
+  $("ffmpeg-hint").textContent = missing ? t("ffmpegConsent") + " " + t("ffmpegInstructions")
+    : ffmpegBusy || ffmpegStatus === "ready" || ffmpegStatus === "installing" ? "" : t("ffmpegInstructions");
+  $("ffmpeg-install").hidden = !missing;
+  $("ffmpeg-check").disabled = ffmpegBusy;
+  $("ffmpeg-manual").hidden = ffmpegBusy || ffmpegStatus === "ready" || ffmpegStatus === "installing";
+}
+
+async function setupFfmpeg(install = false, refresh = false): Promise<void> {
+  if (ffmpegBusy || !$("screen_hotkey").value || (install && ffmpegStatus !== "missing")) {
+    renderFfmpeg();
+    return;
+  }
+  ffmpegBusy = true;
+  ffmpegStatus = install ? "installing" : "checking";
+  renderFfmpeg();
+  try {
+    ffmpegStatus = install ? await invoke<FfmpegStatus>("install_ffmpeg")
+      : await invoke<FfmpegStatus>("check_ffmpeg", { refresh });
+  } catch {
+    ffmpegStatus = install ? "failed" : "check_failed";
+  } finally {
+    ffmpegBusy = false;
+    renderFfmpeg();
+  }
+}
+
+$("ffmpeg-check").addEventListener("click", () => void setupFfmpeg(false, true));
+$("ffmpeg-install").addEventListener("click", () => void setupFfmpeg(true));
+
 let capturingShortcut = false;
 
 function captureHotkey(id: "hotkey" | "screen_hotkey"): void {
@@ -1199,6 +1242,7 @@ function captureHotkey(id: "hotkey" | "screen_hotkey"): void {
     other.disabled = false;
     btn.disabled = false;
     capturingShortcut = false;
+    if (id === "screen_hotkey") void setupFfmpeg();
     updateDirty();
   };
   const onDown = (e: KeyboardEvent) => {
@@ -1832,6 +1876,7 @@ let currentPage = "";
 /** Data a page needs fresh each time it is shown. */
 function pageShown(name: string): void {
   if (!settings) return; // `load` calls this again once the snapshot is in
+  if (name === "shortcuts") void setupFfmpeg();
   if (name === "llm") {
     void loadModels();
     void loadRanking();
