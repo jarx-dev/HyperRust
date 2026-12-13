@@ -128,6 +128,10 @@ Pierwsze uruchomienie:
 2. Ukryj prywatne okna i powiadomienia na **wszystkich monitorach**. Naciśnij wybrany skrót.
    Gdy zobaczysz „Ekran + mikrofon”, pokaż problem i opisz go do mikrofonu wybranego w HyperRust.
    Dźwięk systemowy nie jest nagrywany. Na ten czas dyktowanie jest wstrzymane.
+   Domyślnie na pulpicie i w filmie widać czerwoną smugę za kursorem (zanika po 0,7 s)
+   oraz pulsujący okrąg przy kliknięciu. Przy dużych ruchach kursora smuga może być krótsza.
+   Aby wyłączyć oba efekty, przed nagraniem wyłącz „Wyróżnij kursor”
+   w „Skrótach” i zapisz ustawienia.
 3. Ten sam skrót lub kliknięcie wskaźnika kończy nagranie. Po 5 minutach zapis następuje automatycznie.
    Esc w dowolnej aplikacji lub rozpoczęcie zmiany skrótu odrzuca nagranie. Skrót wyłączysz przez „Zmień” → Delete → „Zapisz”.
    Zamknięcie HyperRust z zasobnika kończy zapis. Po błędzie kodowania w folderze może pozostać częściowy film.

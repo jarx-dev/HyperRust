@@ -25,6 +25,7 @@
     },
     "hotkey": "Ctrl+Shift+Space",
     "screen_hotkey": "",
+    "screen_cursor_trail": true,
     "hotkey_mode": "auto",
     "keep_connections_warm": true,
     "crash_reports": true,

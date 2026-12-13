@@ -43,6 +43,10 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 
 ## Ekran i mikrofon
 
+- [ ] Z włączonym „Wyróżnij kursor” przesuń mysz między monitorami o różnym DPI (także w lewo od głównego). Na pulpicie i w MP4 czerwona smuga znika po 0,7 s bez ruchu. Kliknięcie lewym, prawym lub środkowym przyciskiem daje jeden puls nawet przy przytrzymaniu. Sprawdź przeciąganie, fokus i kliknięcie wskaźnika Stop.
+- [ ] Sprawdź szybkie stuknięcie w touchpad i dwuklik, a także ruch po przekątnej 4K zakończony kliknięciem. Po krótkiej pauzie kolejny ruch zostawia świeżą smugę.
+- [ ] Kliknij od razu po pojawieniu się „Ekran + mikrofon”, potem w odległym punkcie i porusz myszą. Oba pulsy i nowy ślad mogą być widoczne równocześnie. Esc działa też podczas uruchamiania efektu.
+- [ ] Po zapisie, Esc, awarii kodera i podczas samego dyktowania efektu nie ma. Wyłącz opcję, zapisz, uruchom ponownie i sprawdź brak efektu także w kolejnym MP4.
 - [ ] Opóźnij rejestrację odbiornika wskaźnika. Przed gotowością skrót nie nagrywa. Po niej widać nagranie lub błąd braku FFmpeg. Poprzedni komunikat nie ukrywa nowego wskaźnika.
 - [ ] Zamień oba skróty jednym zapisem, potem wyłącz film. Zapis samego skrótu filmu podczas dyktowania zachowuje działanie Hold i Toggle. Przy zmianie trybu dyktowania podczas filmu sprawdź od razu zatrzymanie skrótem i osobno Esc. Przy błędzie dyktowania „Zakończ” czeka na zniknięcie komunikatu.
 
