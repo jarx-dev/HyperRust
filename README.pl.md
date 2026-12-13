@@ -176,6 +176,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
    Na próbę wystarczy kilka sekund komentarza. Dźwięk systemowy nie jest nagrywany. Na ten czas dyktowanie jest wstrzymane.
    Domyślnie na pulpicie i w filmie widać czerwoną smugę za kursorem (zanika po 0,7 s)
    oraz pulsujący okrąg przy kliknięciu. Przy dużych ruchach kursora smuga może być krótsza.
+   W **Skróty → Czas zanikania smugi** wybierz od 0,2 do 2,0 s co 0,1 s i zapisz przed
+   nagraniem. Czas pulsowania po kliknięciu pozostaje taki sam.
    Aby wyłączyć oba efekty, przed nagraniem wyłącz „Wyróżnij kursor”
    w „Skrótach” i zapisz ustawienia.
 3. Ten sam skrót lub kliknięcie wskaźnika kończy nagranie. Po 5 minutach zapis następuje automatycznie.

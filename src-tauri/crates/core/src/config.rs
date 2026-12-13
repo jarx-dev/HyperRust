@@ -338,6 +338,8 @@ pub struct Settings {
     pub hotkey: String,
     pub screen_hotkey: String,
     pub screen_cursor_trail: bool,
+    // Accept negative edits in JSON so normalization can clamp them without resetting other settings.
+    pub screen_trail_ms: i64,
     pub screen_subtitles: bool,
     pub hotkey_mode: HotkeyMode,
     pub active_mode: String,
@@ -363,6 +365,7 @@ impl Default for Settings {
             // A missing or unreadable file must never enable desktop capture.
             screen_hotkey: String::new(),
             screen_cursor_trail: true,
+            screen_trail_ms: 700,
             screen_subtitles: false,
             hotkey_mode: HotkeyMode::Auto,
             active_mode: AGENT_MODE_ID.into(),
@@ -434,6 +437,7 @@ impl Settings {
         if self.screen_shortcut().is_err() {
             self.screen_hotkey.clear();
         }
+        self.screen_trail_ms = (self.screen_trail_ms.clamp(200, 2000) + 50) / 100 * 100;
         self.updates.interval_s = self.updates.interval_s.clamp(15, 86_400);
         self.stt.dictionary = crate::dictionary::normalized(std::mem::take(&mut self.stt.dictionary));
         self
@@ -564,6 +568,15 @@ mod tests {
             assert!(Settings::from_json(json).screen_hotkey.is_empty());
         }
         assert!(Settings::default().screen_hotkey.is_empty());
+    }
+
+    #[test]
+    fn trail_duration_defaults_and_matches_slider_steps() {
+        assert_eq!(Settings::from_json("{}").screen_trail_ms, 700);
+        for (raw, expected) in [(-1, 200), (750, 800), (1500, 1500), (i64::MAX, 2000)] {
+            let s = Settings { screen_trail_ms: raw, ..Settings::default() };
+            assert_eq!(Settings::from_json(&s.to_json()).screen_trail_ms, expected);
+        }
     }
 
     #[test]

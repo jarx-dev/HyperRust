@@ -189,6 +189,8 @@ async fn pump(
 pub async fn start(app: &AppHandle) -> Result<Session, String> {
     let state = app.state::<AppState>();
     let settings = state.settings();
+    #[cfg(windows)]
+    let trail_ms = settings.screen_cursor_trail.then_some(settings.screen_trail_ms as u64);
     let subtitles = settings.screen_subtitles.then(|| {
         let mut stt = settings.stt;
         stt.dictionary.clear();
@@ -277,7 +279,7 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
                 #[cfg(windows)]
                 let (ready, listener) = oneshot::channel();
                 #[cfg(windows)]
-                let _trail = state.settings().screen_cursor_trail.then(move || trail::start(ready)).map(|(stop, finished)| {
+                let _trail = trail_ms.map(move |ms| trail::start(ready, ms)).map(|(stop, finished)| {
                     trail_finished = Some(finished);
                     stop
                 });

@@ -42,6 +42,7 @@ interface Settings {
   hotkey: string;
   screen_hotkey: string;
   screen_cursor_trail: boolean;
+  screen_trail_ms: number;
   screen_subtitles: boolean;
   hotkey_mode: "auto" | "hold" | "toggle";
   active_mode: string;
@@ -345,6 +346,7 @@ function applyLanguage(l: Lang): void {
 
 /** Redraw everything built in code after a language switch, keeping unsaved edits. */
 function rerender(): void {
+  renderTrailDuration();
   if (!settings) return;
   renderSttInUse();
   renderKeyBadges();
@@ -413,12 +415,24 @@ function num(id: string): number {
   return Number.isFinite(v) ? v : 0;
 }
 
+function renderTrailDuration(): void {
+  $("trail-duration").hidden = !$("screen_cursor_trail").checked;
+  const seconds = (num("screen_trail_ms") / 1000).toLocaleString(locale(), { minimumFractionDigits: 1 });
+  $("trail-value").textContent = seconds + " s";
+  $("screen_trail_ms").setAttribute("aria-valuetext", seconds + " s");
+}
+
+$("screen_cursor_trail").addEventListener("change", renderTrailDuration);
+$("screen_trail_ms").addEventListener("input", renderTrailDuration);
+
 function fillForm(): void {
   const s = settings;
   $<HTMLSelectElement>("ui_language").value = s.ui_language;
   bindValue("hotkey", s.hotkey);
   bindValue("screen_hotkey", s.screen_hotkey);
   bindCheck("screen_cursor_trail", s.screen_cursor_trail);
+  bindValue("screen_trail_ms", s.screen_trail_ms);
+  renderTrailDuration();
   bindCheck("screen_subtitles", s.screen_subtitles);
   $<HTMLSelectElement>("hotkey_mode").value = s.hotkey_mode;
   $<HTMLSelectElement>("stt_provider").value = s.stt.provider;
@@ -463,6 +477,7 @@ function readForm(): Settings {
   s.hotkey = $("hotkey").value.trim();
   s.screen_hotkey = $("screen_hotkey").value.trim();
   s.screen_cursor_trail = $("screen_cursor_trail").checked;
+  s.screen_trail_ms = num("screen_trail_ms");
   s.screen_subtitles = $("screen_subtitles").checked;
   s.hotkey_mode = $<HTMLSelectElement>("hotkey_mode").value as Settings["hotkey_mode"];
   s.stt.provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
