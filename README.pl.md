@@ -40,9 +40,17 @@
 ## Dlaczego
 
 Dyktowanie poleceń dla Claude Code, Codexa czy ChatGPT jest szybsze niż pisanie, ale tylko wtedy,
-gdy narzędzie nie każe czekać. HyperRust robi jedną rzecz: ścieżkę od klawisza do wklejonego tekstu,
-z najnowszymi modelami i z naciskiem na czas od puszczenia klawisza. Dźwięk płynie do rozpoznawania
-mowy już w trakcie mówienia, więc po puszczeniu klawisza zostaje tylko domknięcie transkrypcji.
+gdy narzędzie nie każe czekać. W HyperRust zależy mi na tym, żeby od puszczenia klawisza do
+wklejenia tekstu minęło jak najmniej czasu. W trybie strumieniowym obsługiwane modele
+rozpoznają mowę już w trakcie dyktowania. Rozpoznawanie wsadowe i opcjonalna korekta tekstu
+zaczynają się po puszczeniu klawisza.
+
+Po premierze GPT-6.3 Astra zauważyłem, jak dobrze ten model rozumie, co dzieje się na filmie.
+Dlatego dodałem [nagrywanie ekranu z komentarzem](#nagranie-ekranu-z-komentarzem-dla-t3).
+Mogę pokazać agentowi projekt dokładnie w tym stanie, w którym nad nim pracuję, odtworzyć
+błąd krok po kroku i powiedzieć, czego się spodziewałem, gdy na ekranie wciąż widać problem.
+
+Tak działa dyktowanie:
 
 ```
 hook klawiatury (WH_KEYBOARD_LL) → mikrofon (WASAPI, 16 kHz mono, 300 ms sprzed naciśnięcia)
@@ -112,22 +120,53 @@ lub 11, WebView2 jest w systemie). Kolejne wydania program pobiera sam, gdy nic 
 Plik nie jest podpisany, więc za pierwszym razem Windows może ostrzec przed nieznanym wydawcą:
 „Więcej informacji” → „Uruchom mimo to”.
 
-Pierwsze uruchomienie:
+Pierwsze uruchomienie do dyktowania (jeśli chcesz tylko nagrać film, przejdź do
+[nagrywania ekranu](#nagranie-ekranu-z-komentarzem-dla-t3)):
 
 1. Otworzą się ustawienia. Na stronie „Klucze API” wpisz klucz [ElevenLabs](https://elevenlabs.io)
-   (rozpoznawanie mowy) i [OpenRouter](https://openrouter.ai) (post-processing). Sam OpenRouter też
-   wystarczy, wtedy rozpoznawanie jest wsadowe (~1 s dłużej).
+   (rozpoznawanie mowy) i [OpenRouter](https://openrouter.ai) (post-processing). Jeśli używasz tylko
+   OpenRouter, wybierz go w **Rozpoznawanie mowy → Dostawca** i zapisz ustawienia.
+   Rozpoznawanie będzie wtedy wsadowe (około sekundy dłużej).
 2. Przytrzymaj `Ctrl+Shift+Space` w dowolnym polu tekstowym, powiedz coś i puść.
 3. Opcjonalnie włącz „Uruchamiaj z Windows” (menu ikony w zasobniku albo strona „Ogólne”).
 
 ## Nagranie ekranu z komentarzem dla T3
 
-1. Na Windows 10/11 dodaj do `PATH` folder z `ffmpeg.exe` (FFmpeg 7.1 lub nowszy z gdigrab, libx264 i AAC)
-   i uruchom HyperRust ponownie. Samo dyktowanie nie wymaga FFmpeg. Skrót nagrywania jest domyślnie
-   wyłączony. W „Skrótach” przy „Ekran i mikrofon” wybierz „Zmień”, naciśnij np. `Ctrl+Shift+F9` i zapisz.
+### Przygotuj komputer do nagrywania
+
+- **Lokalny MP4** wymaga Windows 10/11, WebView2, wolnego miejsca na dysku i działającego mikrofonu.
+  W ustawieniach Windows zezwól aplikacjom klasycznym na dostęp do mikrofonu. Jeśli chcesz użyć
+  innego mikrofonu niż domyślny, wybierz go w HyperRust w sekcji **Dźwięk i mikrofon** i kliknij **Zapisz**.
+  Film nagrasz bez internetu, klucza API, T3 i konkretnego modelu AI.
+  Bez klucza do rozpoznawania mowy HyperRust otwiera ustawienia przy starcie. Możesz od razu przejść do **Skrótów**.
+- **FFmpeg 7.1 lub nowszy** z obsługą `gdigrab`, `libx264` i `aac` jest potrzebny tylko do filmów.
+  HyperRust go nie zawiera. Pobierz [wersję FFmpeg dla Windows](https://ffmpeg.org/download.html#build-windows),
+  rozpakuj ją i w oknie **Zmienne środowiskowe** dodaj do zmiennej użytkownika `Path` pełną
+  ścieżkę folderu z `ffmpeg.exe` (zwykle `bin`). Zakończ HyperRust z zasobnika i uruchom ponownie.
+- **Opcjonalne napisy SRT** wymagają internetu i klucza API dostawcy wybranego w sekcji
+  **Rozpoznawanie mowy**. Wpisz go w **Kluczach API**. W polu **Rozpoznawanie mowy → Język**
+  domyślnie jest polski (`pl`), także w angielskim interfejsie. Dla angielskiego wpisz `en`,
+  a dla automatycznego wykrywania wyczyść pole. Zapisz zmiany. Włącz napisy tylko wtedy,
+  gdy zgadzasz się na wysłanie dźwięku.
+
+HyperRust szuka `ffmpeg.exe` w `PATH` dopiero przy rozpoczęciu nagrania i wtedy zgłasza brak pliku.
+Przy uruchamianiu aplikacji i zapisie skrótu nie sprawdza wersji ani kodeków.
+W nowym oknie PowerShell sprawdź ścieżkę i wersję, a potem obecność `gdigrab`, `libx264` i `aac`:
+
+```powershell
+where.exe ffmpeg.exe
+ffmpeg.exe -version
+ffmpeg.exe -hide_banner -devices | Select-String 'gdigrab'
+ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
+```
+
+### Nagraj film i przekaż go agentowi
+
+1. Skrót nagrywania jest domyślnie wyłączony. Wybierz **Skróty → Ekran i mikrofon → Zmień**,
+   naciśnij np. `Ctrl+Shift+F9` i zapisz. Na pierwszą próbę zostaw napisy wyłączone.
 2. Ukryj prywatne okna i powiadomienia na **wszystkich monitorach**. Naciśnij wybrany skrót.
    Gdy zobaczysz „Ekran + mikrofon”, pokaż problem i opisz go do mikrofonu wybranego w HyperRust.
-   Dźwięk systemowy nie jest nagrywany. Na ten czas dyktowanie jest wstrzymane.
+   Na próbę wystarczy kilka sekund komentarza. Dźwięk systemowy nie jest nagrywany. Na ten czas dyktowanie jest wstrzymane.
    Domyślnie na pulpicie i w filmie widać czerwoną smugę za kursorem (zanika po 0,7 s)
    oraz pulsujący okrąg przy kliknięciu. Przy dużych ruchach kursora smuga może być krótsza.
    Aby wyłączyć oba efekty, przed nagraniem wyłącz „Wyróżnij kursor”
@@ -152,6 +191,9 @@ Pierwsze uruchomienie:
    przenieś plik ręcznie do prywatnego katalogu poza repozytorium na komputerze agenta i podaj tamtejszą ścieżkę.
 
 ## Prywatność
+
+- Nagrania ekranu domyślnie pozostają na komputerze. Po włączeniu napisów SRT HyperRust wysyła
+  dźwięk mikrofonu do dostawcy rozpoznawania mowy po zapisaniu MP4. Sam program nigdy nie wysyła filmu.
 
 - Klucze są wyłącznie w Menedżerze poświadczeń Windows (usługa `HyperRust`), nigdy w pliku
   ustawień. Każdy klucz trafia tylko do swojego dostawcy.

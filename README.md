@@ -35,10 +35,16 @@
 ## Why
 
 Dictating commands to Claude Code, Codex or ChatGPT is faster than typing, but only if the tool
-doesn't make you wait. HyperRust does one thing: the path from keypress to pasted text, with the
-latest models and a focus on the time after you release the key. Audio streams to the
-speech-to-text service while you are still speaking, so all that is left after you let go is
-finishing the transcription.
+doesn't make you wait. HyperRust focuses on the time from releasing the key to seeing the text.
+With streaming enabled on a supported model, transcription starts while you speak.
+Batch recognition and optional text cleanup run after you release the key.
+
+When GPT-6.3 Astra came out, I found it particularly good at following what was happening
+in a video. That's why I added [narrated screen recording](#narrated-screen-recordings-for-t3).
+Now I can show an agent the exact state of a project, click through the steps that reproduce
+a bug and say what I expected to happen while the relevant screen is still in view.
+
+Here's how dictation works:
 
 ```
 keyboard hook (WH_KEYBOARD_LL) → microphone (WASAPI, 16 kHz mono, 300 ms from before the keypress)
@@ -111,23 +117,52 @@ installer (Windows 10 or 11, WebView2 is part of the system). The app downloads 
 itself when you are not dictating. The file is not signed, so the first time Windows may warn about
 an unknown publisher: "More info" → "Run anyway".
 
-First run:
+First run for dictation (for video only, skip to [screen recording](#narrated-screen-recordings-for-t3)):
 
 1. The settings open. On the "API keys" page, enter your [ElevenLabs](https://elevenlabs.io)
    key (speech recognition) and your [OpenRouter](https://openrouter.ai) key (post-processing).
-   OpenRouter alone is enough too, but then recognition is batch (~1 s slower).
+   To use only OpenRouter, select it under **Speech recognition → Provider** and save.
+   This uses batch recognition (~1 s slower).
 2. Hold `Ctrl+Shift+Space` in any text field, say something and let go.
 3. Optionally turn on "Start with Windows", in the tray icon menu or on the
    "General" page.
 
 ## Narrated screen recordings for T3
 
-1. On Windows 10/11 add the folder containing `ffmpeg.exe` (FFmpeg 7.1 or later with gdigrab, libx264 and AAC) to
-   `PATH` and restart HyperRust. Dictation works without FFmpeg. Screen recording is off by default.
-   Open Shortcuts → Screen and microphone → Change, press a combination such as `Ctrl+Shift+F9` and save.
+### Set up the recording PC
+
+- **Local MP4** requires Windows 10/11, WebView2, free disk space and a working microphone.
+  Allow desktop apps to access the microphone in Windows. To use a different microphone from
+  the Windows default, select it in HyperRust under **Sound and microphone** and click **Save**.
+  You can record offline without an API key, T3 or a particular AI model. Without a speech
+  recognition key, HyperRust opens settings at startup. You can go straight to **Shortcuts**.
+- **FFmpeg 7.1 or newer** with `gdigrab`, `libx264` and `aac` is required only for video.
+  HyperRust doesn't bundle it. Download a [Windows build of FFmpeg](https://ffmpeg.org/download.html#build-windows),
+  extract it and add the full path of the folder containing `ffmpeg.exe` (usually `bin`) to your
+  user `Path` under **Environment Variables** in Windows. Quit HyperRust from the tray and relaunch it.
+- **Optional SRT subtitles** require internet access and an API key under **API keys** for
+  the provider selected in **Speech recognition**. Under **Speech recognition → Language**,
+  the default is Polish (`pl`) even with the English interface. Set `en` for English or clear
+  the field for automatic detection, then save. Only enable subtitles if you agree to send audio.
+
+HyperRust looks for `ffmpeg.exe` on `PATH` when you start a recording. It reports a missing file
+then. Launching HyperRust or saving the shortcut doesn't check the version or codecs.
+In a new PowerShell window, check the path and version, then look for `gdigrab`, `libx264` and `aac`:
+
+```powershell
+where.exe ffmpeg.exe
+ffmpeg.exe -version
+ffmpeg.exe -hide_banner -devices | Select-String 'gdigrab'
+ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
+```
+
+### Record and share
+
+1. Recording is off by default. Open **Shortcuts → Screen and microphone → Change**,
+   press a combination such as `Ctrl+Shift+F9` and save. Leave subtitles off for the first test.
 2. Hide private windows and notifications on **all monitors**. Press your chosen shortcut.
    When “Screen + mic” appears, demonstrate the problem and speak into the microphone selected
-   in HyperRust. Dictation pauses during capture. System audio is excluded.
+   in HyperRust. A few seconds of narration is enough for the test. Dictation pauses during capture. System audio is excluded.
    By default, a red trail follows the cursor for 0.7 seconds and a ring pulses on each click,
    both on the desktop and in the video. Large cursor movements can shorten the trail.
    To disable these effects, turn off “Highlight the cursor”
@@ -152,6 +187,9 @@ First run:
    transfer it to a private folder outside Git on the agent's machine and share that path.
 
 ## Privacy
+
+- Screen recordings stay local by default. With SRT enabled, HyperRust sends microphone audio
+  to your speech recognition provider after saving the MP4. HyperRust never uploads the video.
 
 - Keys are stored only in the Windows Credential Manager (service `HyperRust`), never in the
   settings file. Each key goes only to its own provider.
