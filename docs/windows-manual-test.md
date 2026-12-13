@@ -43,6 +43,16 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 
 ## Ekran i mikrofon
 
+- [ ] Domyślnie „Zapisuj napisy SRT” jest wyłączone. Brak wysyłki do STT po zapisie bez napisów, po Esc i po błędzie kodowania.
+- [ ] Z włączonym SRT i testowym komentarzem za zgodą na wysyłkę sprawdź pauzy, polskie znaki i czasy w odtwarzaczu. Sprawdź ElevenLabs oraz innego dostawcę. Obok MP4 powstaje SRT o tej samej nazwie, bez wklejania i wpisu w historii.
+- [ ] Brak klucza, cisza, brak sieci i istniejący SRT nie naruszają MP4. Sprawdź dyktowanie podczas tworzenia napisów i wyjście z zasobnika przed końcem zapisu SRT.
+- [ ] Podczas długiego SRT MP4 nie da się zastąpić, usunąć ani przenieść. Po dyktowaniu sprawdź komunikat o wyniku SRT i przywrócenie schowka przy wyjściu.
+- [ ] Gdy wynik SRT czeka na zakończenie dyktowania, nowy film nie startuje do pokazania wyniku. Anulowanie następnego filmu nie pokazuje starego potwierdzenia. Wyjdź też po zakończeniu SRT podczas dyktowania i sprawdź widoczność odroczonego błędu.
+- [ ] Na atrapach STT w trybie Toggle wybierz Zakończ podczas dyktowania przed i po zakończeniu SRT. Strumień ma ustać przed pokazaniem błędu, bez wklejenia. Po odłączeniu mikrofonu sprawdź kolejno błąd mikrofonu i wynik SRT.
+- [ ] Eksplorator zaznacza odblokowany MP4 po zakończeniu SRT, a podczas równoległego dyktowania nie przejmuje fokusu. Wyłączenie napisów przed końcem filmu zapisuje tylko MP4.
+- [ ] Zakończ SRT podczas otwierania mikrofonu do dyktowania. Po dyktowaniu bez mowy sprawdź wynik SRT i możliwość ponownego nagrywania filmu.
+- [ ] Na atrapach STT sprawdź brak słownika, pięć minut krótkich fraz (do 60 żądań, po dwa naraz poza ElevenLabs) i zatrzymanie kolejnych wysyłek po zmianie modelu, usunięciu klucza lub wyłączeniu napisów.
+
 - [ ] Z włączonym „Wyróżnij kursor” przesuń mysz między monitorami o różnym DPI (także w lewo od głównego). Na pulpicie i w MP4 czerwona smuga znika po 0,7 s bez ruchu. Kliknięcie lewym, prawym lub środkowym przyciskiem daje jeden puls nawet przy przytrzymaniu. Sprawdź przeciąganie, fokus i kliknięcie wskaźnika Stop.
 - [ ] Sprawdź szybkie stuknięcie w touchpad i dwuklik, a także ruch po przekątnej 4K zakończony kliknięciem. Po krótkiej pauzie kolejny ruch zostawia świeżą smugę.
 - [ ] Kliknij od razu po pojawieniu się „Ekran + mikrofon”, potem w odległym punkcie i porusz myszą. Oba pulsy i nowy ślad mogą być widoczne równocześnie. Esc działa też podczas uruchamiania efektu.

@@ -17,23 +17,48 @@ pub fn overlay_ready() {
     READY.store(true, Ordering::Release);
 }
 
-pub fn ready() -> bool {
-    READY.load(Ordering::Acquire)
+pub fn ready_for_movie() -> bool {
+    // Never attribute the previous movie's queued result to a new capture.
+    READY.load(Ordering::Acquire) && OWNER.lock().expect("overlay owner").pending.is_none()
 }
 
 /// Bumped on every state change so a delayed hide never hides a newer state.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Dictation that owns the indicator. A dictation still processing after a
 /// newer recording started must not overwrite or hide the newer one.
-static OWNER: Mutex<u64> = Mutex::new(0);
+struct Indicator {
+    id: u64,
+    visible: bool,
+    pending: Option<OverlayState>,
+}
+impl Indicator {
+    // A late Processing update must not revive a completed dictation.
+    fn retire(&mut self) {
+        self.id += 1;
+        self.visible = false;
+    }
+}
+static OWNER: Mutex<Indicator> = Mutex::new(Indicator { id: 0, visible: false, pending: None });
 static ERROR_UNTIL: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
 
 /// Let the last visible error finish before the tray app exits.
-pub async fn finish_error() {
+async fn finish_error() {
     let until = *ERROR_UNTIL.lock().expect("overlay error");
     if let Some(until) = until {
         tokio::time::sleep_until(until).await;
     }
+}
+
+/// During shutdown the active dictation may never hide its indicator.
+pub async fn finish_subtitles(app: &AppHandle) {
+    finish_error().await;
+    {
+        let mut owner = OWNER.lock().expect("overlay owner");
+        if owner.pending.is_some() {
+            hide(app, &mut owner);
+        }
+    }
+    finish_error().await;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,23 +88,39 @@ pub fn init(app: &AppHandle) {
 /// Hand the indicator to a new dictation and show its first state.
 pub fn claim(app: &AppHandle, state: OverlayState) -> u64 {
     let mut owner = OWNER.lock().expect("overlay owner");
-    *owner += 1;
+    owner.id += 1;
+    owner.visible = true;
     set(app, state);
-    *owner
+    owner.id
+}
+
+/// A dictation can take over while the movie is being transcribed.
+pub fn subtitle_result(app: &AppHandle, id: u64, state: OverlayState) {
+    let mut owner = OWNER.lock().expect("overlay owner");
+    if owner.visible && owner.id != id {
+        owner.pending = Some(state);
+    } else {
+        owner.id += 1;
+        owner.visible = true;
+        set(app, state);
+    }
 }
 
 /// Update the indicator on behalf of dictation `id`, if it still owns it.
 pub fn set_for(app: &AppHandle, id: u64, state: OverlayState) {
-    let owner = OWNER.lock().expect("overlay owner");
-    if *owner == id {
+    let mut owner = OWNER.lock().expect("overlay owner");
+    if owner.id == id {
+        if matches!(state, OverlayState::Done { .. } | OverlayState::Error { .. }) {
+            owner.id += 1;
+        }
         set(app, state);
     }
 }
 
 pub fn hide_for(app: &AppHandle, id: u64) {
-    let owner = OWNER.lock().expect("overlay owner");
-    if *owner == id {
-        hide(app);
+    let mut owner = OWNER.lock().expect("overlay owner");
+    if owner.id == id {
+        hide(app, &mut owner);
     }
 }
 
@@ -109,7 +150,13 @@ pub fn level(app: &AppHandle, level: f32) {
     let _ = app.emit_to(LABEL, "overlay-level", level);
 }
 
-fn hide(app: &AppHandle) {
+fn hide(app: &AppHandle, owner: &mut Indicator) {
+    if let Some(result) = owner.pending.take() {
+        owner.id += 1;
+        set(app, result);
+        return;
+    }
+    owner.retire();
     *ERROR_UNTIL.lock().expect("overlay error") = None;
     GENERATION.fetch_add(1, Ordering::Relaxed);
     let _ = app.emit_to(LABEL, "overlay-state", &OverlayState::Hidden);
@@ -123,11 +170,20 @@ fn hide_after(app: &AppHandle, delay: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
-        let _owner = OWNER.lock().expect("overlay owner");
+        let mut owner = OWNER.lock().expect("overlay owner");
         if GENERATION.load(Ordering::Relaxed) == generation {
-            hide(&app);
+            hide(&app, &mut owner);
         }
     });
+}
+
+#[test]
+fn hidden_dictation_cannot_reclaim_the_indicator() {
+    let mut owner = Indicator { id: 1, visible: true, pending: None };
+    let dictation = owner.id;
+    owner.retire();
+    assert_ne!(owner.id, dictation);
+    assert!(!owner.visible);
 }
 
 #[cfg(windows)]

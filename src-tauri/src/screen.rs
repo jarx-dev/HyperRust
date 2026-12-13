@@ -1,4 +1,4 @@
-//! A local-only recording. FFmpeg reads live PCM from the same microphone as
+//! A local MP4. FFmpeg reads live PCM from the same microphone as
 //! dictation. Closing stdin ends the shorter stream and finalizes the MP4.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,6 +15,7 @@ use crate::controller::CtlMsg;
 use crate::overlay::{self, OverlayState};
 use crate::state::AppState;
 
+mod subtitles;
 #[cfg(any(windows, test))]
 mod trail;
 
@@ -109,6 +110,11 @@ fn encode(cmd: &mut Command, output: std::fs::File) {
 fn reserve(dir: &Path, stem: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{stem}.mp4"));
+    let file = create_output(&path)?;
+    Ok((path, file))
+}
+
+fn create_output(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -120,8 +126,7 @@ fn reserve(dir: &Path, stem: &str) -> std::io::Result<(PathBuf, std::fs::File)> 
             .share_mode(0)
             .access_mode(FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE);
     }
-    let file = options.open(&path)?;
-    Ok((path, file))
+    options.open(path)
 }
 
 #[cfg(windows)]
@@ -172,8 +177,10 @@ async fn video_ready(stderr: impl tokio::io::AsyncRead + Unpin) -> bool {
 async fn pump(
     mut samples: mpsc::UnboundedReceiver<Vec<i16>>,
     mut pipe: impl tokio::io::AsyncWrite + Unpin,
-) -> Result<(), Stop> {
+    subtitles: bool,
+) -> Result<Option<Vec<i16>>, Stop> {
     let mut bytes = Vec::new();
+    let mut narration = subtitles.then(Vec::new);
     while let Some(pcm) = timeout(Duration::from_secs(5), samples.recv())
         .await
         .map_err(|_| Stop::Microphone)?
@@ -186,12 +193,21 @@ async fn pump(
         ) {
             return Err(Stop::Failed);
         }
+        if let Some(audio) = &mut narration {
+            audio.extend_from_slice(&pcm);
+        }
     }
-    Ok(())
+    Ok(narration)
 }
 
 pub async fn start(app: &AppHandle) -> Result<Session, String> {
     let state = app.state::<AppState>();
+    let settings = state.settings();
+    let subtitles = settings.screen_subtitles.then(|| {
+        let mut stt = settings.stt;
+        stt.dictionary.clear();
+        stt
+    });
     let busy = state
         .try_begin_dictation()
         .ok_or_else(|| tr!("Update in progress", "Trwa aktualizacja"))?;
@@ -258,7 +274,7 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
         });
         // Skip microphone samples queued while FFmpeg was launching.
         while samples.try_recv().is_ok() {}
-        let audio = pump(samples, pipe);
+        let audio = pump(samples, pipe, subtitles.is_some());
         tokio::pin!(audio);
         #[cfg(windows)]
         let mut trail_finished = None;
@@ -319,13 +335,13 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
                 // Keep the in-flight write and every queued sample. Dropping
                 // the sender above ends the pump and closes stdin at EOF.
                 let finish = async {
-                    audio.await.map_err(|_| encode_error())?;
+                    let narration = audio.await.map_err(|_| encode_error())?;
                     let status = child.wait().await.map_err(|_| encode_error())?;
                     if !status.success() {
                         tracing::warn!("Błąd kodowania MP4: {status}");
                         return Err(encode_error());
                     }
-                    Ok(())
+                    Ok(narration)
                 };
                 timeout(Duration::from_secs(15), finish)
                     .await
@@ -349,15 +365,51 @@ pub async fn start(app: &AppHandle) -> Result<Session, String> {
             let _ = finished.await;
         }
         match result {
-            Ok(()) => {
-                drop(output);
-                let shown = std::process::Command::new("explorer.exe")
+            Ok(narration) => {
+                let show = || std::process::Command::new("explorer.exe")
                     .arg("/select,")
                     .arg(&path)
                     .spawn()
                     .is_ok();
+                let subtitles = subtitles.filter(|_| state.settings.read().expect("settings lock").screen_subtitles);
+                if let (Some(stt), Some(pcm)) = (subtitles, narration) {
+                    // Release the microphone and the dictation shortcut while the
+                    // busy guard still prevents an update interrupting the SRT.
+                    let _ = state.ctl.send(CtlMsg::SubtitlesStarted);
+                    overlay::set_for(&app, id, OverlayState::Processing {
+                        stage: tr!("MP4 saved · Creating SRT", "MP4 zapisany · Tworzenie SRT"),
+                    });
+                    // The exclusive Windows handle keeps the movie and its name
+                    // together until its sidecar is complete.
+                    let result = subtitles::save(&state, &stt, &pcm, &path).await;
+                    drop(output);
+                    drop(busy);
+                    // Explorer would redirect a concurrent dictation's paste.
+                    let idle = state.is_idle(0);
+                    let shown = idle && show();
+                    let status = match result {
+                        Ok(()) if !idle => OverlayState::Done {
+                            message: tr!("MP4 and SRT in Recordings", "MP4 i SRT w Recordings"),
+                        },
+                        Ok(()) if shown => OverlayState::Done {
+                            message: tr!("MP4 and SRT saved", "Zapisano MP4 i SRT"),
+                        },
+                        Ok(()) => OverlayState::Error {
+                            message: format!("MP4 + SRT · {}", dir.display()),
+                        },
+                        Err(message) => {
+                            tracing::warn!("Napisy SRT: {message}");
+                            OverlayState::Error {
+                                message: tr!("MP4 saved · SRT: {message}", "Zapisano MP4 · SRT: {message}"),
+                            }
+                        },
+                    };
+                    let _ = state.ctl.send(CtlMsg::SubtitlesFinished(id, status));
+                    return;
+                }
+                drop(output);
                 let message = tr!("MP4 saved", "Zapisano MP4");
-                let status = if shown {
+                let status = if show() {
                     OverlayState::Done { message }
                 } else {
                     OverlayState::Error {
@@ -429,11 +481,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_recording_keeps_no_transcription_buffer() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(vec![1, 2, 3]).unwrap();
+        drop(tx);
+        assert!(pump(rx, tokio::io::sink(), false).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn save_drains_pending_write_and_last_sample() {
         use tokio::io::AsyncReadExt;
         let (tx, rx) = mpsc::unbounded_channel();
         let (pipe, mut reader) = tokio::io::duplex(1);
-        let write = pump(rx, pipe);
+        let write = pump(rx, pipe, true);
         tokio::pin!(write);
         tx.send(vec![1, 2]).unwrap();
         assert!(timeout(Duration::from_millis(10), &mut write).await.is_err());
@@ -441,7 +501,7 @@ mod tests {
         drop(tx);
         let mut bytes = vec![];
         let (result, received) = tokio::join!(write, reader.read_to_end(&mut bytes));
-        result.unwrap();
+        assert_eq!(result.unwrap(), Some(vec![1, 2, 0x1234]));
         assert_eq!(received.unwrap(), 6);
         assert_eq!(bytes, [1, 0, 2, 0, 0x34, 0x12]);
     }

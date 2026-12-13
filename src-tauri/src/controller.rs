@@ -30,6 +30,8 @@ pub enum CtlMsg {
     Quit,
     Screen(u64),
     ScreenFinished,
+    SubtitlesStarted,
+    SubtitlesFinished(u64, OverlayState),
     CaptureShortcut,
     Key(HookEvent),
     /// Settings changed: re-read the shortcut and hotkey mode.
@@ -78,6 +80,7 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
     let mut screen: Option<crate::screen::Session> = None;
     let mut screen_since = epoch;
     let mut quitting = false;
+    let mut subtitling = false;
 
     loop {
         let sleep_until = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
@@ -85,32 +88,52 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
             msg = rx.recv() => match msg {
                 None => return,
                 Some(CtlMsg::Quit) => {
+                    // Stop any live STT before waiting for a file or showing an error.
+                    if let Some(rec) = current.take() {
+                        discard(&app, rec).await;
+                    }
+                    quitting = true;
+                    deadline = None;
+                    if subtitling {
+                        continue;
+                    }
                     if let Some(session) = &mut screen {
-                        quitting = true;
                         session.stop(crate::screen::Stop::Save);
                         continue;
                     }
-                    overlay::finish_error().await;
-                    app.exit(0);
-                    return;
+                    break;
+                }
+                Some(CtlMsg::SubtitlesStarted) => {
+                    subtitling = true;
+                    screen = None;
+                    hotkey::set_recording(false);
+                    continue;
+                }
+                Some(CtlMsg::SubtitlesFinished(id, status)) => {
+                    // Serialized with microphone startup and indicator ownership.
+                    overlay::subtitle_result(&app, id, status);
+                    subtitling = false;
+                    if quitting {
+                        break;
+                    }
+                    continue;
                 }
                 Some(CtlMsg::ScreenFinished) => {
                     if quitting {
-                        overlay::finish_error().await;
-                        app.exit(0);
-                        return;
+                        break;
                     }
                     screen = None;
                     hotkey::set_recording(false);
                     continue;
                 }
+                Some(_) if quitting => continue,
                 Some(CtlMsg::Screen(generation)) => {
                     if !hotkey::current_screen_press(generation) {
                         continue;
                     }
                     if let Some(session) = &mut screen {
                         session.stop(crate::screen::Stop::Save);
-                    } else if current.is_none() && overlay::ready() && app.state::<AppState>().is_idle(0) {
+                    } else if !subtitling && current.is_none() && overlay::ready_for_movie() && app.state::<AppState>().is_idle(0) {
                         ptt.reset();
                         deadline = None;
                         screen_since = Instant::now();
@@ -173,7 +196,7 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
                 }
                 Some(CtlMsg::MicFailed(_, reason)) => {
                     if let Some(rec) = current.take() {
-                        discard(&app, rec).await;
+                        abort_dictation(&app, rec).await;
                         ptt.reset();
                         deadline = None;
                         overlay::claim(&app, OverlayState::Error { message: tr!("The microphone stopped working: {reason}", "Mikrofon przestał działać: {reason}") });
@@ -218,6 +241,9 @@ pub async fn run(app: AppHandle, mut rx: mpsc::UnboundedReceiver<CtlMsg>) {
         }
         hotkey::set_recording(current.is_some());
     }
+    overlay::finish_subtitles(&app).await;
+    let _paste = PASTE_LOCK.lock().await;
+    app.exit(0);
 }
 
 async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
@@ -423,7 +449,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
 
 /// The provider's stored keys and their values, the one that last took over
 /// first, then in the provider's order.
-fn stt_keys(state: &AppState, provider: SttProviderKind) -> (Vec<SecretKey>, Vec<String>) {
+pub(crate) fn stt_keys(state: &AppState, provider: SttProviderKind) -> (Vec<SecretKey>, Vec<String>) {
     let mut order = provider.secrets();
     let preferred = *PREFERRED_STT_KEY.lock().expect("preferred STT key");
     if let Some(i) = order.iter().position(|&k| Some(k) == preferred) {
@@ -449,6 +475,12 @@ fn stop(app: &AppHandle, rec: Recording, released: Instant) {
 }
 
 async fn discard(app: &AppHandle, rec: Recording) {
+    let id = rec.overlay_id;
+    abort_dictation(app, rec).await;
+    overlay::hide_for(app, id);
+}
+
+async fn abort_dictation(app: &AppHandle, rec: Recording) {
     // Abort first: closing the audio channel alone would look like a release.
     rec.pipeline.abort();
     rec.meter.abort();
@@ -456,7 +488,6 @@ async fn discard(app: &AppHandle, rec: Recording) {
         cue.abort();
     }
     app.state::<AppState>().recorder.stop();
-    overlay::hide_for(app, rec.overlay_id);
     hotkey::set_recording(false);
     // Interference can be the first part of the screen shortcut. Release
     // the cancelled pipeline's busy guard before handling its next key.

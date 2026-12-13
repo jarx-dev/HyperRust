@@ -42,6 +42,7 @@ interface Settings {
   hotkey: string;
   screen_hotkey: string;
   screen_cursor_trail: boolean;
+  screen_subtitles: boolean;
   hotkey_mode: "auto" | "hold" | "toggle";
   active_mode: string;
   modes: Mode[];
@@ -418,6 +419,7 @@ function fillForm(): void {
   bindValue("hotkey", s.hotkey);
   bindValue("screen_hotkey", s.screen_hotkey);
   bindCheck("screen_cursor_trail", s.screen_cursor_trail);
+  bindCheck("screen_subtitles", s.screen_subtitles);
   $<HTMLSelectElement>("hotkey_mode").value = s.hotkey_mode;
   $<HTMLSelectElement>("stt_provider").value = s.stt.provider;
   bindValue("stt_language", s.stt.language);
@@ -461,6 +463,7 @@ function readForm(): Settings {
   s.hotkey = $("hotkey").value.trim();
   s.screen_hotkey = $("screen_hotkey").value.trim();
   s.screen_cursor_trail = $("screen_cursor_trail").checked;
+  s.screen_subtitles = $("screen_subtitles").checked;
   s.hotkey_mode = $<HTMLSelectElement>("hotkey_mode").value as Settings["hotkey_mode"];
   s.stt.provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
   s.stt.language = $("stt_language").value.trim();
