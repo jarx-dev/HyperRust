@@ -336,6 +336,7 @@ pub struct Settings {
     #[serde(default = "UiLanguage::legacy")]
     pub ui_language: UiLanguage,
     pub hotkey: String,
+    pub screen_hotkey: String,
     pub hotkey_mode: HotkeyMode,
     pub active_mode: String,
     pub modes: Vec<Mode>,
@@ -357,6 +358,8 @@ impl Default for Settings {
         Self {
             ui_language: UiLanguage::En,
             hotkey: "Ctrl+Shift+Space".into(),
+            // A missing or unreadable file must never enable desktop capture.
+            screen_hotkey: String::new(),
             hotkey_mode: HotkeyMode::Auto,
             active_mode: AGENT_MODE_ID.into(),
             modes: default_modes(UiLanguage::En),
@@ -374,6 +377,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn screen_shortcut(&self) -> Result<Option<crate::hotkey::HotkeySpec>, String> {
+        use crate::hotkey::{HotkeySpec, Trigger};
+        if self.screen_hotkey.is_empty() {
+            return Ok(None);
+        }
+        let spec = HotkeySpec::parse(&self.screen_hotkey).map_err(|e| e.to_string())?;
+        if !matches!(spec.trigger, Trigger::Combo { mods, .. } if mods.ctrl || mods.alt || mods.win) {
+            return Err(crate::tr!("Use Ctrl, Alt or Win with a key", "Użyj Ctrl, Alt lub Win z klawiszem"));
+        }
+        if Ok(spec) == HotkeySpec::parse(&self.hotkey) {
+            return Err(crate::tr!("The dictation shortcut is already in use", "Ten skrót służy już do dyktowania"));
+        }
+        Ok(Some(spec))
+    }
+
     /// Parse persisted JSON; unknown or missing fields fall back to defaults and
     /// the result is normalized, so a damaged file never blocks start-up.
     pub fn from_json(json: &str) -> Self {
@@ -408,6 +426,9 @@ impl Settings {
         }
         if self.hotkey.trim().is_empty() || crate::hotkey::HotkeySpec::parse(&self.hotkey).is_err() {
             self.hotkey = Settings::default().hotkey;
+        }
+        if self.screen_shortcut().is_err() {
+            self.screen_hotkey.clear();
         }
         self.updates.interval_s = self.updates.interval_s.clamp(15, 86_400);
         self.stt.dictionary = crate::dictionary::normalized(std::mem::take(&mut self.stt.dictionary));
@@ -518,6 +539,23 @@ mod tests {
     fn garbage_json_yields_defaults() {
         // A damaged file starts over like a new installation, in English.
         assert_eq!(Settings::from_json("{not json"), Settings::default());
+    }
+
+    #[test]
+    fn screen_shortcut_respects_existing_bindings() {
+        let mut s = Settings::from_json(r#"{"hotkey":"Shift+Control+F9"}"#);
+        assert_eq!(s.screen_shortcut(), Ok(None));
+        for invalid in ["Ctrl+Shift+F9", "RightCtrl", "A", "Shift+A", "Esc"] {
+            s.screen_hotkey = invalid.into();
+            assert!(s.screen_shortcut().is_err());
+        }
+        s.screen_hotkey = "Ctrl+F8".into();
+        assert!(Settings::from_json(&s.to_json()).screen_shortcut().unwrap().is_some());
+        assert_eq!(Settings::from_json("{}").screen_hotkey, "");
+        for json in ["{not json", r#"{"screen_hotkey":"","audio":null}"#] {
+            assert!(Settings::from_json(json).screen_hotkey.is_empty());
+        }
+        assert!(Settings::default().screen_hotkey.is_empty());
     }
 
     #[test]

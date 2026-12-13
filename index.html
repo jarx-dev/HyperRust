@@ -171,10 +171,10 @@
           <div class="page-head"><h1 id="h-shortcuts" data-t="pageShortcuts"></h1></div>
           <div class="card list">
             <div class="set">
-              <label class="set-text" for="hotkey"><b data-t="hotkeyLabel"></b><small data-t="hotkeyHint"></small></label>
+              <label class="set-text" for="hotkey"><b id="dictation-label" data-t="hotkeyLabel"></b><small data-t="hotkeyHint"></small></label>
               <div class="ctl">
                 <input id="hotkey" class="kbd" readonly />
-                <button type="button" id="hotkey-capture" data-t="change"></button>
+                <button type="button" id="hotkey-capture" aria-labelledby="hotkey-capture dictation-label" data-t="change"></button>
               </div>
             </div>
             <div class="set">
@@ -189,7 +189,15 @@
               <span class="set-text"><b data-t="cancelLabel"></b><small data-t="cancelHint"></small></span>
               <kbd>Esc</kbd>
             </div>
+            <div class="set">
+              <label class="set-text" for="screen_hotkey"><b id="screen-label" data-t="screenLabel"></b><small data-t="screenHint"></small></label>
+              <div class="ctl">
+                <input id="screen_hotkey" class="kbd" data-t-placeholder="screenOff" readonly />
+                <button type="button" id="screen_hotkey-capture" aria-labelledby="screen_hotkey-capture screen-label" data-t="change"></button>
+              </div>
+            </div>
           </div>
+          <p class="hint" data-t="screenDetails"></p>
         </section>
 
         <!-- ===== Dźwięk i mikrofon ===== -->

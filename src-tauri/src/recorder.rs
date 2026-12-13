@@ -27,18 +27,20 @@ struct Inner {
 
 struct Shared {
     inner: Mutex<Inner>,
+    session: AtomicU32,
+    stream: AtomicU32,
     /// Input level 0..1 as f32 bits, for the overlay meter.
     level: AtomicU32,
 }
 
 enum Cmd {
     Configure(AudioSettings),
-    Start(mpsc::UnboundedSender<Vec<i16>>, oneshot::Sender<Result<(), String>>),
+    Start(mpsc::UnboundedSender<Vec<i16>>, bool, oneshot::Sender<Result<(), String>>),
     Stop,
     ListDevices(oneshot::Sender<Vec<String>>),
     /// Sent by the Windows capture callback when the device disappears.
     #[cfg_attr(not(windows), allow(dead_code))]
-    StreamFailed(String),
+    StreamFailed(u32, String),
 }
 
 #[derive(Clone)]
@@ -51,7 +53,12 @@ impl Recorder {
     /// `ctl` learns about a device failure during a recording, so the
     /// dictation is cancelled instead of pasting a truncated transcript.
     pub fn spawn(settings: AudioSettings, ctl: mpsc::UnboundedSender<CtlMsg>) -> Self {
-        let shared = Arc::new(Shared { inner: Mutex::new(Inner::default()), level: AtomicU32::new(0) });
+        let shared = Arc::new(Shared {
+            inner: Mutex::new(Inner::default()),
+            session: AtomicU32::new(0),
+            stream: AtomicU32::new(0),
+            level: AtomicU32::new(0),
+        });
         let (tx, rx) = std_mpsc::channel();
         let thread_shared = shared.clone();
         let thread_tx = tx.clone();
@@ -68,10 +75,10 @@ impl Recorder {
         let _ = self.cmd.send(Cmd::Configure(settings));
     }
 
-    /// Begin delivering audio (pre-roll first) to `sink`.
-    pub async fn start(&self, sink: mpsc::UnboundedSender<Vec<i16>>) -> Result<(), String> {
+    /// Only dictation includes audio from before the key press.
+    pub async fn start(&self, sink: mpsc::UnboundedSender<Vec<i16>>, preroll: bool) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
-        self.cmd.send(Cmd::Start(sink, tx)).map_err(|_| hyperrust_core::tr!("the audio thread is not running", "wątek audio nie działa"))?;
+        self.cmd.send(Cmd::Start(sink, preroll, tx)).map_err(|_| hyperrust_core::tr!("the audio thread is not running", "wątek audio nie działa"))?;
         rx.await.map_err(|_| hyperrust_core::tr!("the audio thread does not respond", "wątek audio nie odpowiada"))?
     }
 
@@ -85,6 +92,10 @@ impl Recorder {
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.shared.level.load(Ordering::Relaxed))
+    }
+
+    pub fn session(&self) -> u32 {
+        self.shared.session.load(Ordering::Relaxed)
     }
 
     pub async fn devices(&self) -> Vec<String> {
@@ -126,7 +137,9 @@ fn audio_thread(
         match cmd {
             None => {}
             Some(Cmd::Configure(s)) => {
-                if s.device != stream_device {
+                // Keep the live microphone until Stop, even if the user
+                // changes the preferred input during a recording.
+                if !recording && s.device != stream_device {
                     stream = None;
                 }
                 shared.inner.lock().expect("audio mutex").preroll_cap = if s.keep_warm {
@@ -139,7 +152,8 @@ fn audio_thread(
                     stream = None;
                 }
             }
-            Some(Cmd::Start(sink, reply)) => {
+            Some(Cmd::Start(sink, include_preroll, reply)) => {
+                shared.session.fetch_add(1, Ordering::Relaxed);
                 if stream.is_none() {
                     match backend::open(&settings.device, &shared, &self_tx) {
                         Ok(s) => {
@@ -153,6 +167,9 @@ fn audio_thread(
                     }
                 }
                 let mut inner = shared.inner.lock().expect("audio mutex");
+                if !include_preroll {
+                    inner.preroll.clear();
+                }
                 let preroll: Vec<i16> = inner.preroll.drain(..).collect();
                 if !preroll.is_empty() {
                     let _ = sink.send(preroll);
@@ -167,7 +184,7 @@ fn audio_thread(
                 inner.sink = None;
                 inner.preroll.clear();
                 drop(inner);
-                if !settings.keep_warm {
+                if !settings.keep_warm || settings.device != stream_device {
                     stream = None;
                 }
                 shared.level.store(0, Ordering::Relaxed);
@@ -175,13 +192,16 @@ fn audio_thread(
             Some(Cmd::ListDevices(reply)) => {
                 let _ = reply.send(backend::devices());
             }
-            Some(Cmd::StreamFailed(e)) => {
+            Some(Cmd::StreamFailed(id, e)) => {
+                if id != shared.stream.load(Ordering::Relaxed) {
+                    continue;
+                }
                 tracing::warn!("strumień mikrofonu przerwany: {e}");
                 stream = None;
                 if recording {
                     // The controller discards the dictation (which stops us);
                     // closing the sink here would look like a key release.
-                    let _ = ctl.send(CtlMsg::MicFailed(e));
+                    let _ = ctl.send(CtlMsg::MicFailed(shared.session.load(Ordering::Relaxed), e));
                 }
             }
         }
@@ -261,6 +281,7 @@ mod backend {
         T: cpal::SizedSample + Send + 'static,
         f32: cpal::FromSample<T>,
     {
+        let stream_id = shared.stream.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let shared = shared.clone();
         let cmd = cmd.clone();
         let mut resampler = Resampler::new(config.sample_rate, TARGET_RATE);
@@ -287,7 +308,7 @@ mod backend {
                 move |err: cpal::Error| {
                     // Overruns are reported but harmless; anything else ends the stream.
                     if err.kind() != cpal::ErrorKind::Xrun {
-                        let _ = cmd.send(Cmd::StreamFailed(err.to_string()));
+                        let _ = cmd.send(Cmd::StreamFailed(stream_id, err.to_string()));
                     }
                 },
                 None,

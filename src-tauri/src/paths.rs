@@ -32,6 +32,10 @@ pub fn settings_file() -> PathBuf {
     config_dir().join("settings.json")
 }
 
+pub fn recordings_dir() -> PathBuf {
+    base("LOCALAPPDATA", "AppData/Local").join(APP_DIR).join("Recordings")
+}
+
 pub fn timings_file() -> PathBuf {
     logs_dir().join("timings.jsonl")
 }

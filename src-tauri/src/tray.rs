@@ -73,7 +73,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 "logs" => {
                     let _ = crate::commands::open_logs_dir();
                 }
-                "quit" => app.exit(0),
+                "quit" => {
+                    if app.state::<AppState>().ctl.send(crate::controller::CtlMsg::Quit).is_err() {
+                        app.exit(0);
+                    }
+                }
                 _ => {
                     if let Some(mode) = id.strip_prefix(MODE_PREFIX) {
                         set_active_mode(app, mode);

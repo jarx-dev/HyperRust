@@ -380,6 +380,14 @@ impl KeyMatcher {
         self.swallowing_escape = false;
     }
 
+    /// A key held while the hook was paused can still be auto-repeating.
+    pub fn resume(&mut self, is_down: impl Fn(u32) -> bool) {
+        self.reset();
+        if let Trigger::Combo { key, .. } = self.spec.trigger {
+            self.held[key as usize] = is_down(key);
+        }
+    }
+
     /// Feed one key transition. `recording` enables Escape-to-cancel.
     pub fn on_key(&mut self, code: u32, down: bool, recording: bool) -> Decision {
         let idx = (code as usize).min(255);
@@ -431,7 +439,7 @@ impl KeyMatcher {
                     if self.active {
                         return Decision { event: None, swallow: true };
                     }
-                    if self.current_mods() == mods {
+                    if !repeat && self.current_mods() == mods {
                         self.active = true;
                         return Decision { event: Some(KeyEvent::Pressed), swallow: true };
                     }
@@ -697,11 +705,24 @@ mod tests {
     }
 
     #[test]
+    fn held_combo_does_not_activate_when_capture_times_out() {
+        let mut m = matcher("Ctrl+F9");
+        let key = vk::F1 + 8;
+        m.resume(|k| k == key);
+        m.on_key(vk::LCONTROL, true, false);
+        assert_eq!(m.on_key(key, true, false), Decision::default());
+        m.on_key(key, false, false);
+        assert_eq!(m.on_key(key, true, false).event, Some(KeyEvent::Pressed));
+    }
+
+    #[test]
     fn plain_function_key_ignores_modified_presses() {
         let mut m = matcher("F9");
         assert_eq!(m.on_key(vk::F1 + 8, true, false).event, Some(KeyEvent::Pressed));
         assert_eq!(m.on_key(vk::F1 + 8, false, true).event, Some(KeyEvent::Released));
         m.on_key(vk::LCONTROL, true, false);
+        assert_eq!(m.on_key(vk::F1 + 8, true, false), Decision::default());
+        m.on_key(vk::LCONTROL, false, false);
         assert_eq!(m.on_key(vk::F1 + 8, true, false), Decision::default());
     }
 

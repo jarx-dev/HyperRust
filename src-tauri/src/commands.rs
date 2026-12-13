@@ -62,10 +62,17 @@ pub fn get_snapshot(state: State<'_, AppState>) -> Snapshot {
     }
 }
 
+#[derive(Serialize)]
+pub struct SavedSettings {
+    settings: Settings,
+    warning: Option<String>,
+}
+
 #[tauri::command]
-pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
+pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<SavedSettings, String> {
     let hotkey = &settings.hotkey;
     HotkeySpec::parse(hotkey).map_err(|e| tr!("shortcut \"{hotkey}\": {e}", "skrót „{hotkey}”: {e}"))?;
+    settings.screen_shortcut().map_err(|e| tr!("Screen and microphone: {e}", "Ekran i mikrofon: {e}"))?;
     if settings.updates.enabled {
         hyperrust_core::update::validate_url(&settings.updates.url).map_err(|e| e.to_string())?;
     }
@@ -79,15 +86,13 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     crate::crash_report::set_enabled(settings.crash_reports);
     let previous = std::mem::replace(&mut *state.settings.write().expect("settings lock"), settings.clone());
 
-    // Ticking the box also re-enables an entry switched off in Task Manager.
-    if previous.autostart != settings.autostart || (settings.autostart && autostart::is_active() == Some(false)) {
-        autostart::set_enabled(settings.autostart, true)?;
-    }
     if previous.audio != settings.audio {
         state.recorder.configure(settings.audio.clone());
     }
     if previous.hotkey != settings.hotkey || previous.hotkey_mode != settings.hotkey_mode {
         let _ = state.ctl.send(CtlMsg::Reconfigure);
+    } else if previous.screen_hotkey != settings.screen_hotkey {
+        let _ = state.ctl.send(CtlMsg::ReconfigureScreen);
     }
     // A fresh check words error details in the new language too.
     if previous.updates != settings.updates || previous.ui_language != settings.ui_language {
@@ -97,8 +102,18 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     if balances::needs_fetch(&previous, &settings) || previous.ui_language != settings.ui_language {
         balances::refresh(&app, true);
     }
+    // An OS error must not leave the old global shortcuts active after saving.
+    let autostart_result = if previous.autostart != settings.autostart || (settings.autostart && autostart::is_active() == Some(false)) {
+        autostart::set_enabled(settings.autostart, true)
+    } else {
+        Ok(())
+    };
     tray::refresh(&app);
-    Ok(settings)
+    let warning = autostart_result.err().map(|e| tr!(
+        "Settings saved. Could not change Windows startup: {e}",
+        "Ustawienia zapisane. Nie udało się zmienić autostartu: {e}"
+    ));
+    Ok(SavedSettings { settings, warning })
 }
 
 #[tauri::command]

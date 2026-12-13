@@ -24,6 +24,7 @@
       "upload_url": ""
     },
     "hotkey": "Ctrl+Shift+Space",
+    "screen_hotkey": "",
     "hotkey_mode": "auto",
     "keep_connections_warm": true,
     "crash_reports": true,
@@ -278,6 +279,7 @@
       callbacks.delete(id);
     },
     async invoke(cmd, args) {
+      if (cmd === "save_settings") return { settings: args.settings, warning: null };
       if (cmd === "plugin:event|listen") {
         callbacks.get(args.handler).event = args.event;
         if (args.event === "overlay-state") setTimeout(() => emit("overlay-state", OVERLAY), 50);
