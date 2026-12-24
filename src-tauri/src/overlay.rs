@@ -81,6 +81,7 @@ pub enum OverlayState {
 /// One-time window setup (click-through, no activation).
 pub fn init(app: &AppHandle) {
     let Some(w) = app.get_webview_window(LABEL) else { return };
+    #[cfg(windows)]
     let _ = w.set_ignore_cursor_events(true);
     platform::make_non_activating(&w);
 }
@@ -264,9 +265,8 @@ mod platform {
 mod platform {
     pub fn make_non_activating(_w: &tauri::WebviewWindow) {}
 
-    pub fn set_click_through(w: &tauri::WebviewWindow, through: bool) {
-        let _ = w.set_ignore_cursor_events(through);
-    }
+    /// tao on Linux panics on `set_ignore_cursor_events(true)` for a window not shown yet.
+    pub fn set_click_through(_w: &tauri::WebviewWindow, _through: bool) {}
 
     pub fn show_no_activate(w: &tauri::WebviewWindow) {
         let _ = w.show();

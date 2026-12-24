@@ -246,8 +246,8 @@ Dla kodu bibliotek ścieżka zostaje skrócona do `<crate>/src/...` (np.
 Raport trafia na serwer Rustrak (open source, zgodny z Sentry) pod `errors.jarx.pl`, utrzymywany
 przez autora. Nie jest przekazywany firmom trzecim; ruch przechodzi przez Cloudflare, jak w każdej
 stronie za Cloudflare. Raport nie zawiera adresu IP, ale serwer, jak każdy serwer WWW, widzi IP
-połączenia w logu dostępu. Raporty wysyłają tylko kompilacje release, z limitem 3 sekund, a błędy
-są pomijane. Kod jest w [`src-tauri/src/crash_report.rs`](src-tauri/src/crash_report.rs).
+połączenia w logu dostępu. Raporty wysyłają tylko kompilacje release na Windows, z limitem
+3 sekund, a błędy są pomijane. Kod jest w [`src-tauri/src/crash_report.rs`](src-tauri/src/crash_report.rs).
 
 ## Budowanie
 

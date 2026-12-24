@@ -1,5 +1,5 @@
-//! Anonymous crash reports (README, "Crash reports"). After a panic in a release
-//! build, one report per process goes to the author's Rustrak server
+//! Anonymous crash reports (README, "Crash reports"). After a panic in a Windows
+//! release build, one report per process goes to the author's Rustrak server
 //! (errors.jarx.pl, Sentry protocol) unless "Send crash reports" is off.
 //!
 //! The report holds exactly three facts: the app version (`hyperrust@<build>`,
@@ -40,7 +40,8 @@ pub fn install() {
 }
 
 fn report(info: &PanicHookInfo<'_>) {
-    if cfg!(debug_assertions) || !ENABLED.load(Ordering::Relaxed) || SENT.swap(true, Ordering::SeqCst) {
+    // Windows is the only supported system; other builds would only add noise.
+    if cfg!(not(windows)) || cfg!(debug_assertions) || !ENABLED.load(Ordering::Relaxed) || SENT.swap(true, Ordering::SeqCst) {
         return;
     }
     let place = info.location().map(|l| format!("{}:{}", short_path(l.file()), l.line())).unwrap_or_else(|| "unknown".into());

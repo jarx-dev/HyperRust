@@ -243,8 +243,8 @@ absolute path only the file name, so no directory of the machine that built the 
 The report goes to a Rustrak server (open source, Sentry-compatible) at `errors.jarx.pl`, run by
 the author. It is not passed to third-party services; the traffic goes through Cloudflare, like any
 site behind it. The report has no IP address in it, but the server, like any web server, sees the
-connection's IP address in its access log. Only release builds send reports, with a 3-second limit,
-and any error is ignored. The code is in
+connection's IP address in its access log. Only Windows release builds send reports, with a
+3-second limit, and any error is ignored. The code is in
 [`src-tauri/src/crash_report.rs`](src-tauri/src/crash_report.rs).
 
 ## Building
