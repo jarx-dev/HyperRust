@@ -14,6 +14,7 @@ mod ffmpeg;
 mod history;
 mod hotkey;
 mod logging;
+mod model_watch;
 mod overlay;
 mod paste;
 mod paths;
@@ -77,6 +78,7 @@ pub fn run() {
             tauri::async_runtime::spawn(controller::run(handle.clone(), ctl_rx));
             tauri::async_runtime::spawn(controller::keep_warm(handle.clone()));
             tauri::async_runtime::spawn(updater::run(handle.clone()));
+            tauri::async_runtime::spawn(model_watch::run(handle.clone()));
             {
                 // Balances for the tray tooltip, once the start-up rush is over.
                 let handle = handle.clone();
@@ -109,6 +111,8 @@ pub fn run() {
             commands::list_stt_models,
             commands::get_model_news,
             commands::get_model_ranking,
+            model_watch::get_model_notice,
+            model_watch::dismiss_model_notice,
             commands::recent_timings,
             commands::get_history,
             commands::get_overview,

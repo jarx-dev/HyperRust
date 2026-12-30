@@ -83,6 +83,13 @@
       </aside>
 
       <main>
+        <!-- Na każdej stronie: jest nowszy model rozpoznawania mowy -->
+        <div class="notice" id="model-notice" role="status" hidden>
+          <span id="model-notice-text"></span>
+          <button type="button" id="model-notice-change" data-t="changeModel"></button>
+          <button type="button" class="ghost" id="model-notice-close" data-t="dismiss"></button>
+        </div>
+
         <!-- ===== Przegląd ===== -->
         <section class="page wide" data-page="overview" aria-labelledby="h-overview">
           <div class="page-head">

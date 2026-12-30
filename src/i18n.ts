@@ -46,7 +46,7 @@ const en = {
   dictionaryDesc:
     "Names that speech recognition gets wrong. Each line is the correct name, then after “=” the forms it is heard as, separated by commas.",
   dictionaryHint:
-    "Forms after “=” are replaced with the correct name in every mode, also without AI, regardless of case and keeping a short ending (“Kodeksa” → “Codexa”). Text in `backticks`, addresses and paths stay unchanged. All names also go into the post-processing prompt, and with ElevenLabs into recognition as keyterms (20% extra live, $0.05/h batch; the first 50 names are used). A line with just a name, without “=”, only hints it to the models.",
+    "Forms after “=” are replaced with the correct name in every mode, also without AI, regardless of case and keeping a short ending (“Kodeksa” → “Codexa”). Text in `backticks`, addresses and paths stay unchanged. All names also go into the post-processing prompt, and with ElevenLabs into recognition as keyterms ($0.05/h extra; the first 50 names are used). A line with just a name, without “=”, only hints it to the models.",
   hotkeyLabel: "Dictation shortcut",
   hotkeyHint: "A lone modifier (e.g. RightCtrl) does not block other shortcuts.",
   screenLabel: "Screen and microphone",
@@ -187,7 +187,7 @@ const en = {
   modelsFailed: "Could not load the model list: {error}. You can type the name yourself.",
   newModel: "new, {date}",
   priceNoteElevenLabs:
-    "Prices per hour of speech from the ElevenLabs API price list of 15 Oct 2026. On a subscription you pay in credits: about 78.5 per minute live and 68 batch.",
+    "Prices per hour of speech from the ElevenLabs API price list of 30 Dec 2026. On a subscription you pay in credits: about 78.5 per minute live and 68 batch (measured on 15 Oct 2026).",
   priceNoteXai: "Prices per hour of speech from the xAI price list of 15 Oct 2026. Live costs twice as much as batch.",
   priceNoteOpenAi:
     "Prices per hour of speech from the OpenAI price list of 15 Oct 2026. gpt-4o models are billed per token; this is OpenAI's estimate.",
@@ -292,6 +292,8 @@ const en = {
   unscored: "no score",
   rankingBadgeTitle: "Ranking: score {score}/10, median {time}",
   changeModel: "Change model",
+  modelNotice: "Newer speech recognition model: {name} ({date}). You use {yours}.",
+  dismiss: "Dismiss",
   sinceDays: "in the last {n} {days}",
   noNewModels: "No new models {since}.",
   cliNoList: "The CLI backend does not list models.",
@@ -369,7 +371,7 @@ const pl: Record<Key, string> = {
   dictionaryDesc:
     "Nazwy, które rozpoznawanie mowy przekręca. Każda linia to poprawna nazwa, a po znaku „=” formy, w których ją słychać, rozdzielone przecinkami.",
   dictionaryHint:
-    "Formy po „=” są zamieniane na poprawną nazwę w każdym trybie, także bez AI, bez względu na wielkość liter i z zachowaniem krótkiej końcówki („Kodeksa” → „Codexa”). Tekst w `backtickach`, adresy i ścieżki zostają bez zmian. Wszystkie nazwy trafiają też do promptu post-processingu, a przy ElevenLabs jako słowa kluczowe do rozpoznawania (dopłata 20% na żywo, 0,05 $/h wsadowo; brane jest pierwsze 50 nazw). Linia z samą nazwą, bez „=”, tylko podpowiada ją modelom.",
+    "Formy po „=” są zamieniane na poprawną nazwę w każdym trybie, także bez AI, bez względu na wielkość liter i z zachowaniem krótkiej końcówki („Kodeksa” → „Codexa”). Tekst w `backtickach`, adresy i ścieżki zostają bez zmian. Wszystkie nazwy trafiają też do promptu post-processingu, a przy ElevenLabs jako słowa kluczowe do rozpoznawania (dopłata 0,05 $/h; brane jest pierwsze 50 nazw). Linia z samą nazwą, bez „=”, tylko podpowiada ją modelom.",
   hotkeyLabel: "Skrót dyktowania",
   hotkeyHint: "Sam modyfikator (np. RightCtrl) nie blokuje innych skrótów.",
   screenLabel: "Ekran i mikrofon",
@@ -511,7 +513,7 @@ const pl: Record<Key, string> = {
   modelsFailed: "Nie udało się pobrać listy modeli: {error}. Nazwę możesz wpisać ręcznie.",
   newModel: "nowy, {date}",
   priceNoteElevenLabs:
-    "Ceny za godzinę mowy według cennika API ElevenLabs z 15.10.2026. W abonamencie płacisz kredytami: ok. 78,5 za minutę na żywo i 68 wsadowo.",
+    "Ceny za godzinę mowy według cennika API ElevenLabs z 30.12.2026. W abonamencie płacisz kredytami: ok. 78,5 za minutę na żywo i 68 wsadowo (pomiar z 15.10.2026).",
   priceNoteXai: "Ceny za godzinę mowy według cennika xAI z 15.10.2026. Na żywo kosztuje dwa razy więcej niż wsadowo.",
   priceNoteOpenAi: "Ceny za godzinę mowy według cennika OpenAI z 15.10.2026. Modele gpt-4o są rozliczane za tokeny, to szacunek OpenAI.",
   priceNoteOpenRouter: "Ceny z katalogu OpenRouter: za godzinę mowy albo za tokeny.",
@@ -615,6 +617,8 @@ const pl: Record<Key, string> = {
   unscored: "bez oceny",
   rankingBadgeTitle: "Ranking: ocena {score}/10, mediana {time}",
   changeModel: "Zmień model",
+  modelNotice: "Jest nowszy model rozpoznawania mowy: {name} ({date}). Używasz {yours}.",
+  dismiss: "Ukryj",
   sinceDays: "z ostatnich {n} {days}",
   noNewModels: "Brak nowych modeli {since}.",
   cliNoList: "Backend CLI nie podaje listy modeli.",

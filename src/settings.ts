@@ -350,6 +350,7 @@ function rerender(): void {
   if (!settings) return;
   renderSttInUse();
   renderKeyBadges();
+  renderModelNotice();
   renderModelPick();
   renderSttPicks();
   renderModes();
@@ -706,8 +707,8 @@ $<HTMLSelectElement>("stt_provider").addEventListener("change", () => {
 
 /** Defaults in `config.rs`. */
 const STT_RECOMMENDED: Record<string, string> = {
-  elevenlabs: "scribe_v2",
-  elevenlabs_realtime: "scribe_v2_realtime",
+  elevenlabs: "scribe_v3",
+  elevenlabs_realtime: "scribe_v3_live",
   xai: "grok-voice-transcribe-2.0",
   openai: "gpt-transcribe",
   openai_realtime: "gpt-live-transcribe",
@@ -1673,6 +1674,45 @@ $<HTMLButtonElement>("ov-refresh").addEventListener("click", () => {
   void loadOverview();
 });
 
+// ---------- bar: a newer speech recognition model ----------
+
+/** `model_watch::ModelNotice`. */
+interface ModelNotice {
+  owner: string;
+  name: string;
+  created: number;
+  yours: string;
+}
+
+let modelNotice: ModelNotice | null = null;
+
+function renderModelNotice(): void {
+  const n = modelNotice;
+  $<HTMLElement>("model-notice-text").textContent = n
+    ? t("modelNotice", { name: n.name, date: fmt.day.format(n.created * 1000), yours: n.yours })
+    : "";
+  $<HTMLElement>("model-notice").hidden = !n;
+}
+
+/** Ask about the saved settings; after a failure the bar stays as it was. */
+async function loadModelNotice(): Promise<void> {
+  try {
+    modelNotice = await invoke<ModelNotice | null>("get_model_notice");
+  } catch (e) {
+    console.error(e);
+  }
+  renderModelNotice();
+}
+
+$<HTMLButtonElement>("model-notice-change").addEventListener("click", () => showPage("stt"));
+$<HTMLButtonElement>("model-notice-close").addEventListener("click", async () => {
+  if (!modelNotice) return;
+  const { owner, created } = modelNotice;
+  await invoke("dismiss_model_notice", { owner, created });
+  await loadModelNotice();
+});
+void listen("model-notice", () => void loadModelNotice());
+
 // ---------- overview: new models ----------
 
 function newsCard(
@@ -1965,7 +2005,10 @@ $<HTMLButtonElement>("save").addEventListener("click", async () => {
       rereadUpdateSoon();
     }
     if (currentPage === "history") renderHistory();
-    if (overviewInputs(settings) !== before) void loadOverview();
+    if (overviewInputs(settings) !== before) {
+      void loadOverview();
+      void loadModelNotice();
+    }
   } catch (e) {
     status("save-status", errorText(e), true);
     btn.disabled = false;
@@ -2023,5 +2066,5 @@ applyLanguage(rememberedLang());
 showPage(decodeURIComponent(location.hash.slice(1)) || "overview");
 window.setInterval(() => void loadTimings(), 5000);
 load()
-  .then(loadOverview)
+  .then(() => Promise.all([loadOverview(), loadModelNotice()]))
   .catch((e) => status("save-status", errorText(e), true));

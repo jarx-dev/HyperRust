@@ -175,9 +175,9 @@ pub fn stt_cost(stt_settings: &SttSettings, outcome: &SttOutcome) -> Option<(f64
     }
     let model = if outcome.streamed { stt_settings.realtime_model() } else { stt_settings.batch_model() };
     let mut per_hour = catalog::stt_hourly_price(stt_settings.provider, model, outcome.streamed)?;
-    // ElevenLabs keyterms: +20% on realtime, +0.05 $/h on batch (price list of 26.10.2026).
+    // ElevenLabs keyterms: +0.05 $/h, live and batch (price list of 30.12.2026).
     if stt_settings.provider == SttProviderKind::ElevenLabs && !crate::dictionary::keyterms(&stt_settings.dictionary).is_empty() {
-        per_hour = if outcome.streamed { per_hour * 1.2 } else { per_hour + 0.05 };
+        per_hour += 0.05;
     }
     Some((per_hour * outcome.audio_samples as f64 / TARGET_RATE as f64 / 3600.0, true))
 }
@@ -242,11 +242,11 @@ mod tests {
             cost_usd: None,
             key_index: 0,
         };
-        // scribe_v2_realtime: 0.39 $ per hour, +20% for the default dictionary's keyterms.
+        // scribe_v3_live: 0.22 $ per hour, +0.05 $ for the default dictionary's keyterms.
         let (usd, estimated) = stt_cost(&stt, &outcome).unwrap();
-        assert!((usd - 0.0078).abs() < 1e-9 && estimated);
+        assert!((usd - 0.27 / 60.0).abs() < 1e-9 && estimated);
         let no_dictionary = SttSettings { dictionary: vec![], ..stt.clone() };
-        assert!((stt_cost(&no_dictionary, &outcome).unwrap().0 - 0.0065).abs() < 1e-9);
+        assert!((stt_cost(&no_dictionary, &outcome).unwrap().0 - 0.22 / 60.0).abs() < 1e-9);
         outcome.cost_usd = Some(0.000975);
         assert_eq!(stt_cost(&stt, &outcome), Some((0.000975, false)));
     }

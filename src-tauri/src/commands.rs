@@ -191,9 +191,7 @@ pub async fn get_model_news(state: State<'_, AppState>) -> Result<ModelNews, Str
     let s = state.settings();
     let now = crate::history::now_ms() / 1000;
     let http = &state.http;
-    let live = s.stt.streaming && s.stt.provider != SttProviderKind::OpenRouter;
-    let stt_model = if live { s.stt.realtime_model() } else { s.stt.batch_model() };
-    let stt_yours = catalog::openrouter_stt_id(s.stt.provider, stt_model);
+    let stt_yours = catalog::openrouter_stt_id(s.stt.provider, s.stt.active_model());
     let (llm_source, llm_request, llm_yours) = match s.llm.backend {
         LlmBackend::OpenAiCompatible => {
             let key = state.secrets.get(SecretKey::LlmEndpoint);

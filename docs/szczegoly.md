@@ -7,7 +7,7 @@ co zmierzono i jak działają okno ustawień, saldo i słownik. Daty i ceny są 
 
 | Dostawca | Streaming w trakcie mówienia | Model (domyślny) | Uwagi |
 |---|---|---|---|
-| **ElevenLabs** (domyślny) | tak, WebSocket, ręczny commit | `scribe_v2_realtime` (stream), `scribe_v2` (wsadowo) | najszybszy zmierzony |
+| **ElevenLabs** (domyślny) | tak, WebSocket, ręczny commit | `scribe_v3_live` (stream), `scribe_v3` (wsadowo) | najszybszy zmierzony |
 | xAI | tak, WebSocket (binarne PCM) | `grok-voice-transcribe-2.0` | niezmierzony |
 | OpenAI | tak, Realtime API (sesja transkrypcji, 24 kHz) | `gpt-live-transcribe` (stream), `gpt-transcribe` (wsadowo) | niezmierzony |
 | OpenRouter | nie | `openai/gpt-transcribe` | jeden rachunek za STT i LLM |
@@ -16,11 +16,13 @@ Model wybierasz z listy na stronie „Rozpoznawanie mowy”, a „Wpisz inną na
 
 - OpenRouter: publiczny katalog `GET /api/v1/models?output_modalities=transcription` (bez klucza), od najnowszych;
 - OpenAI: `GET /v1/models` z twoim kluczem, tylko modele z `transcribe` albo `whisper` w nazwie; bez klucza lista wbudowana;
-- ElevenLabs i xAI: lista wbudowana według dokumentacji z 15.10.2026, bo ich API nie podaje modeli STT (`/v1/models` w ElevenLabs zwraca tylko modele mowy syntetycznej).
+- ElevenLabs i xAI: lista wbudowana według dokumentacji (ElevenLabs z 30.12.2026, xAI z 15.10.2026), bo ich API nie podaje modeli STT (`/v1/models` w ElevenLabs zwraca tylko modele mowy syntetycznej).
+
+Raz na dobę aplikacja porównuje używany model z katalogiem OpenRouter (publiczny, bez klucza). Gdy ta sama firma dodała nowszy model, pokazuje jedno powiadomienie Windows (kliknięcie otwiera stronę „Rozpoznawanie mowy”) i belkę na górze okna ustawień. Belka znika po zmianie modelu albo po „Ukryj” i wraca dopiero przy jeszcze nowszym modelu. Katalog nie ma wariantów na żywo, więc `scribe_v3_live` odpowiada tam `elevenlabs/scribe-v3`, a data premiery bywa późniejsza o kilka dni. Modelu, którego katalog nie zna, aplikacja z niczym nie porównuje. Co już pokazała, zapisuje w `model-news.json` obok `settings.json`.
 
 Model domyślny ma dopisek „zalecany”, a model dodany do katalogu w ostatnich 45 dniach „nowy” z datą. Te same listy wypisuje `cargo run -p hyperrust-core --example catalog`.
 
-Przy modelu jest też cena za godzinę mowy, a przy modelach rozliczanych za tokeny (Gemini 3.5 Transcribe, gpt-4o-transcribe przez OpenRouter) cena za 1M tokenów. OpenRouter podaje ceny w katalogu, zwykle za sekundę nagrania. Wyjątkiem są modele Microsoftu: ich cena jest za godzinę, co potwierdził koszt prawdziwego zapytania (6 s za 0,000167 $, czyli 0,10 $/h). Dla ElevenLabs, xAI i OpenAI ceny pochodzą z cenników dostawców z 15.10.2026 i są wpisane w aplikację. Tryb na żywo kosztuje więcej: ElevenLabs 0,39 zamiast 0,22 $/h, xAI 0,20 zamiast 0,10 $/h, OpenAI `gpt-live-transcribe` 1,02 zamiast 0,27 $/h. W abonamencie ElevenLabs płacisz kredytami: ok. 68 za minutę wsadowo i 78,5 na żywo. Na liście post-processingu przez OpenRouter jest cena za 1M tokenów wejścia i wyjścia (Haiku 5.5: 0,10 $ / 0,50 $). CLIProxy działa w abonamencie, więc tam cen nie ma.
+Przy modelu jest też cena za godzinę mowy, a przy modelach rozliczanych za tokeny (Gemini 3.5 Transcribe, gpt-4o-transcribe przez OpenRouter) cena za 1M tokenów. OpenRouter podaje ceny w katalogu, zwykle za sekundę nagrania. Wyjątkiem są modele Microsoftu: ich cena jest za godzinę, co potwierdził koszt prawdziwego zapytania (6 s za 0,000167 $, czyli 0,10 $/h). Dla ElevenLabs, xAI i OpenAI ceny pochodzą z cenników dostawców (ElevenLabs z 30.12.2026, pozostałe z 15.10.2026) i są wpisane w aplikację. Tryb na żywo kosztuje więcej: ElevenLabs 0,22 zamiast 0,20 $/h, xAI 0,20 zamiast 0,10 $/h, OpenAI `gpt-live-transcribe` 1,02 zamiast 0,27 $/h. W abonamencie ElevenLabs płacisz kredytami: ok. 68 za minutę wsadowo i 78,5 na żywo. Na liście post-processingu przez OpenRouter jest cena za 1M tokenów wejścia i wyjścia (Haiku 5.5: 0,10 $ / 0,50 $). CLIProxy działa w abonamencie, więc tam cen nie ma.
 
 Nowego dostawcę dodaje się, implementując `BatchProvider` (budowa zapytania i parsowanie odpowiedzi), a opcjonalnie też `LiveProtocol` (ramki WebSocket) w `src-tauri/crates/core/src/stt/`. Kształt zapytań ustalono z dokumentacji dostawców z 15.10.2026; parsowanie jest testowane na nagranych odpowiedziach (`tests/fixtures/`).
 
@@ -171,7 +173,7 @@ Saldo nie jest odpytywane cyklicznie. Aplikacja pobiera je 5 s po starcie, po na
 
 Strona „Słownik” zbiera nazwy, które rozpoznawanie mowy przekręca, po jednej w linii: `Claude Code = Cloud Code, CloudCode`. Słownik działa na trzech poziomach:
 
-- **Rozpoznawanie**: przy ElevenLabs poprawne nazwy idą jako `keyterms` (na żywo w adresie WebSocketu, wsadowo jako pola formularza; najwyżej 50 nazw, każda do 5 słów). Dopłata wynosi 20% w trybie na żywo i 0,05 $/h wsadowo, a szacunek kosztu ją uwzględnia. Pozostali dostawcy słownik na tym etapie pomijają.
+- **Rozpoznawanie**: przy ElevenLabs poprawne nazwy idą jako `keyterms` (na żywo w adresie WebSocketu, wsadowo jako pola formularza; najwyżej 50 nazw, każda do 5 słów). Dopłata wynosi 0,05 $/h na żywo i wsadowo, a szacunek kosztu ją uwzględnia. Pozostali dostawcy słownik na tym etapie pomijają.
 - **Post-processing**: lista nazw z błędnymi formami jest doklejana do promptu systemowego każdego trybu z AI, więc model poprawia też formy odmienione i nieznane słownikowi. `prompt_sha` w historii liczy się z samego promptu trybu, bez słownika.
 - **Wklejany tekst**: formy po „=” są zamieniane na poprawną nazwę zawsze, także w trybie bez AI i po nieudanym post-processingu. Zamiana obejmuje całe słowa w dowolnej wielkości liter i zachowuje końcówkę do 3 liter, a po nazwie pisanej wielkimi literami dodaje łącznik („Kodeksa” → „Codexa”, „JSONem” → „JSON-em”). Tekst w `backtickach`, adresy i ścieżki („example.com”) zostają bez zmian.
 

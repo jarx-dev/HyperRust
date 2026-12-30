@@ -141,8 +141,8 @@
       "final_timeout_ms": 10000,
       "language": EN ? "en" : "pl",
       "models": {
-        "elevenlabs": "scribe_v2",
-        "elevenlabs_realtime": "scribe_v2_realtime",
+        "elevenlabs": "scribe_v3",
+        "elevenlabs_realtime": "scribe_v3_live",
         "openai": "gpt-transcribe",
         "openai_realtime": "gpt-live-transcribe",
         "openrouter": "openai/gpt-transcribe",
@@ -258,9 +258,11 @@
       model("deepseek/deepseek-v4.1-flash", "DeepSeek: V4.1 Flash", "deepseek", 33, 0.05, 0.2),
       model("openai/gpt-6-luna", "OpenAI: GPT-6 Luna", "openai", 60, 0.25, 2),
     ],
+    // Set window.MOCK_NOTICE to see the bar about a newer model.
+    get_model_notice: () => window.MOCK_NOTICE ?? null,
     list_stt_models: () => ({
-      batch: [{ id: "scribe_v2", name: "Scribe v2", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.22 } }],
-      realtime: [{ id: "scribe_v2_realtime", name: "Scribe v2 Realtime", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.39 } }],
+      batch: [{ id: "scribe_v3", name: "scribe_v3", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.2 } }],
+      realtime: [{ id: "scribe_v3_live", name: "scribe_v3_live", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.22 } }],
     }),
     list_input_devices: () => EN ? ["Microphone (Realtek Audio)", "Headset (USB Audio)"] : ["Mikrofon (Realtek Audio)", "Zestaw słuchawkowy (USB Audio)"],
     check_updates: () => replies.get_snapshot().update,
