@@ -718,6 +718,8 @@ const STT_RECOMMENDED: Record<string, string> = {
 const NEW_DAYS = 45;
 /** Fetched lists per provider, for this window. */
 const sttModelLists = new Map<SttProvider, SttModelList>();
+/** Lists to fetch again; the old one serves until the new one arrives. */
+const staleSttLists = new Set<SttProvider>();
 let sttModelsLoading = "";
 
 const sttProviderOf = (key: string) => key.replace(/_realtime$/, "") as SttProvider;
@@ -771,15 +773,17 @@ const STT_PRICE_NOTE: Record<SttProvider, Key> = {
   openrouter: "priceNoteOpenRouter",
 };
 
-/** Fetch the selected provider's STT models once per window. */
+/** Fetch the selected provider's STT models once per window, again when they went stale. */
 async function loadSttModels(): Promise<void> {
   const provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
-  if (sttModelLists.has(provider)) status("stt-models-status", t(STT_PRICE_NOTE[provider]));
-  if (sttModelLists.has(provider) || sttModelsLoading === provider) return;
+  const fresh = sttModelLists.has(provider) && !staleSttLists.has(provider);
+  if (fresh) status("stt-models-status", t(STT_PRICE_NOTE[provider]));
+  if (fresh || sttModelsLoading === provider) return;
   sttModelsLoading = provider;
   status("stt-models-status", t("loadingModels"));
   try {
     sttModelLists.set(provider, await invoke<SttModelList>("list_stt_models", { provider }));
+    staleSttLists.delete(provider);
     status("stt-models-status", t(STT_PRICE_NOTE[provider]));
   } catch (e) {
     status("stt-models-status", t("modelsFailed", { error: errorText(e) }), true);
@@ -1713,9 +1717,8 @@ $<HTMLButtonElement>("model-notice-close").addEventListener("click", async () =>
 });
 void listen("model-notice", () => {
   void loadModelNotice();
-  // The announced model must be on the list too.
-  sttModelLists.clear();
-  if (currentPage === "stt") void loadSttModels();
+  // The announced model must be on the list the next time the page opens.
+  for (const provider of sttModelLists.keys()) staleSttLists.add(provider);
 });
 
 // ---------- overview: new models ----------
