@@ -145,6 +145,7 @@ async fn main() {
             SttProviderKind::ElevenLabs if args.streaming => settings.stt.models.elevenlabs_realtime = m.clone(),
             SttProviderKind::ElevenLabs => settings.stt.models.elevenlabs = m.clone(),
             SttProviderKind::Xai => settings.stt.models.xai = m.clone(),
+            SttProviderKind::OpenAi if args.streaming => settings.stt.models.openai_realtime = m.clone(),
             SttProviderKind::OpenAi => settings.stt.models.openai = m.clone(),
             SttProviderKind::OpenRouter => settings.stt.models.openrouter = m.clone(),
         }

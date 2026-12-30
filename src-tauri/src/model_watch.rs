@@ -1,7 +1,8 @@
 //! Tells the user about a newer speech recognition model of the vendor they
-//! use: once a day the public OpenRouter catalog is compared with the model
-//! from the settings. A newer one gets a Windows notification once and a bar
-//! in the settings window until the user switches the model or closes the bar.
+//! use: after start-up and then once a day the public OpenRouter catalog is
+//! compared with the model from the settings. A newer one gets a Windows
+//! notification once and a bar in the settings window until the user switches
+//! the model or closes the bar.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,12 +17,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::paths;
 use crate::state::AppState;
 
-const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 /// The loop wakes hourly and asks the catalog when the last answer is a day
 /// old: one long sleep would drift with every suspend of a laptop.
 const WAKE: Duration = Duration::from_secs(3_600);
 const CATALOG_AGE_S: u64 = 86_400;
-/// The catalog waits until no dictation ran for this long.
+/// The catalog and the notification wait until no dictation ran for this long.
 const QUIET_MS: u64 = 5_000;
 
 /// The last fetched catalog; empty before the first answer.
@@ -116,6 +117,13 @@ pub fn dismiss_model_notice(owner: String, created: u64) {
     });
 }
 
+/// No request, disk write or notification during a dictation or a recording.
+async fn wait_until_quiet(state: &AppState) {
+    while !state.is_idle(QUIET_MS) {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 pub async fn run(app: AppHandle) {
     let state = app.state::<AppState>();
     let mut fetched_at: Option<u64> = None;
@@ -123,9 +131,7 @@ pub async fn run(app: AppHandle) {
     loop {
         let now = crate::history::now_ms() / 1000;
         if fetched_at.is_none_or(|t| now.abs_diff(t) >= CATALOG_AGE_S) {
-            while !state.is_idle(QUIET_MS) {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
+            wait_until_quiet(&state).await;
             match catalog::get_list(state.http.get(catalog::OPENROUTER_STT_URL)).await {
                 Ok(models) => {
                     *CATALOG.lock().expect("model catalog") = models;
@@ -136,16 +142,22 @@ pub async fn run(app: AppHandle) {
                 Err(e) => tracing::debug!("katalog modeli: {e}"),
             }
         }
-        notify(&app, &state.settings());
+        if unannounced(&state.settings()).is_some() {
+            wait_until_quiet(&state).await;
+            // The model may have been changed in the meantime.
+            if let Some(n) = unannounced(&state.settings()) {
+                notify(&app, n);
+            }
+        }
         tokio::time::sleep(WAKE).await;
     }
 }
 
-fn notify(app: &AppHandle, settings: &Settings) {
-    let Some(n) = current(settings) else { return };
-    if !seen().lock().expect("model news").needs_notification(&n) {
-        return;
-    }
+fn unannounced(settings: &Settings) -> Option<ModelNotice> {
+    current(settings).filter(|n| seen().lock().expect("model news").needs_notification(n))
+}
+
+fn notify(app: &AppHandle, n: ModelNotice) {
     let (name, yours) = (&n.name, &n.yours);
     tracing::info!("nowszy model rozpoznawania mowy: {name} (używany: {yours})");
     let title = hyperrust_core::tr!("Newer speech recognition model", "Nowszy model rozpoznawania mowy");
@@ -154,7 +166,9 @@ fn notify(app: &AppHandle, settings: &Settings) {
         "Jest już {name}. Używasz {yours}. Kliknij, aby zmienić model."
     );
     if let Err(e) = toast::show(app, &title, &body) {
+        // Nothing was shown: the next wake tries again.
         tracing::warn!("powiadomienie Windows: {e}");
+        return;
     }
     update_seen(|s| {
         s.notified.insert(n.owner, n.created);
@@ -191,9 +205,12 @@ mod toast {
 
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?;
         key.set_value("DisplayName", &"HyperRust")?;
+        // Without the picture Windows shows a generic one.
         let icon = crate::paths::logs_dir().with_file_name("icon.png");
-        std::fs::write(&icon, include_bytes!("../icons/128x128.png"))?;
-        key.set_value("IconUri", &icon.display().to_string())
+        if std::fs::write(&icon, include_bytes!("../icons/128x128.png")).is_ok() {
+            key.set_value("IconUri", &icon.display().to_string())?;
+        }
+        Ok(())
     }
 
     /// Show a notification; a click opens the speech recognition page.

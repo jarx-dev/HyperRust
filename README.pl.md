@@ -213,8 +213,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   tylko gdy historia jest włączona i wypełnisz pole „Serwer historii”, najnowsze wpisy idą też na ten
   adres. Dziennik aplikacji nie zawiera dyktowanego tekstu. Po awarii aplikacja wysyła też raport
   opisany niżej.
-- Raz na dobę aplikacja pobiera publiczną listę modeli OpenRouter, bez klucza i bez Twoich danych,
-  żeby sprawdzić, czy jest nowszy model rozpoznawania mowy.
+- Po starcie, a potem raz na dobę aplikacja pobiera publiczną listę modeli OpenRouter, bez klucza
+  i bez Twoich danych, żeby sprawdzić, czy jest nowszy model rozpoznawania mowy.
 - Ustawienia: `%APPDATA%\HyperRust\settings.json`. Historię wyłączysz na stronie „Ogólne”.
 
 ## Raporty o awariach

@@ -208,8 +208,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   `%LOCALAPPDATA%\HyperRust\logs\history.jsonl`; only when history is on and you fill in "History
   server" are the newest entries also sent to that address. The application log contains no dictated
   text. After a crash the app also sends the report described below.
-- Once a day the app downloads OpenRouter's public model list, without a key or any data of yours,
-  to check for a newer speech recognition model.
+- After start-up and then once a day the app downloads OpenRouter's public model list, without a key
+  or any data of yours, to check for a newer speech recognition model.
 - Settings: `%APPDATA%\HyperRust\settings.json`. You can turn history off on the "General"
   page.
 

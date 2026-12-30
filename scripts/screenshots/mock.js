@@ -198,7 +198,7 @@
       stt: "ElevenLabs", streamed: true,
       llm: llm ? "openrouter:anthropic/claude-haiku-5.5" : "", chars: output.length,
       audio_ms: audio, release_to_stt_ms: 230 + i * 9, llm_ms: llm || null,
-      release_to_paste_ms: 236 + i * 9 + llm, stt_cost_usd: audio / 3_600_000 * 0.39,
+      release_to_paste_ms: 236 + i * 9 + llm, stt_cost_usd: audio / 3_600_000 * 0.27,
       stt_cost_estimated: true, llm_cost_usd: llm ? 0.00011 + i * 0.00001 : null,
     };
   });
@@ -260,6 +260,7 @@
     ],
     // Set window.MOCK_NOTICE to see the bar about a newer model.
     get_model_notice: () => window.MOCK_NOTICE ?? null,
+    dismiss_model_notice: () => (window.MOCK_NOTICE = null),
     list_stt_models: () => ({
       batch: [{ id: "scribe_v3", name: "scribe_v3", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.2 } }],
       realtime: [{ id: "scribe_v3_live", name: "scribe_v3_live", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.22 } }],

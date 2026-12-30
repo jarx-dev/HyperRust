@@ -262,7 +262,7 @@ pub async fn get_list(request: RequestBuilder) -> Result<Vec<CatalogModel>> {
 /// catalog has no live variants and names xAI's models differently.
 pub fn openrouter_stt_id(provider: SttProviderKind, id: &str) -> String {
     let vendor = match provider {
-        SttProviderKind::OpenRouter => return openrouter_base_id(id).to_string(),
+        SttProviderKind::OpenRouter => return id.to_string(),
         SttProviderKind::ElevenLabs => "elevenlabs",
         SttProviderKind::Xai => "x-ai",
         SttProviderKind::OpenAi => "openai",
@@ -391,15 +391,15 @@ mod tests {
 
         let list = parse_list(
             &serde_json::json!({"data": [
-                {"id": "mistralai/voxtral-3-0", "created": 100},
+                {"id": "mistralai/voxtral-3-0:batch", "created": 100},
                 {"id": "mistralai/voxtral-3-1", "created": 200},
                 {"id": "mistralai/voxtral-3-1:batch", "created": 201},
             ]})
             .to_string(),
         )
         .unwrap();
-        let yours = openrouter_stt_id(SttProviderKind::OpenRouter, "mistralai/voxtral-3-0:batch");
-        assert_eq!(newer(&list, &yours).unwrap().id, "mistralai/voxtral-3-1");
+        // The STT catalog lists variants, some of them without the base model.
+        assert_eq!(newer(&list, "mistralai/voxtral-3-0:batch").unwrap().id, "mistralai/voxtral-3-1");
     }
 
     #[test]
