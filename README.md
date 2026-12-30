@@ -86,6 +86,8 @@ keyboard hook (WH_KEYBOARD_LL) → microphone (WASAPI, 16 kHz mono, 300 ms from 
   tooltip of the tray icon.
 - New STT and LLM models from the last 45 days, usage over 7 and 30 days, stage timings and the
   cost of each dictation.
+- When the vendor of your speech recognition model adds a newer one, a Windows notification (once)
+  and a bar in the settings window tell you.
 - Dictation history with search: the raw transcript next to the pasted text.
 
 <p align="center"><img src="docs/screenshots/en/history.png" alt="History page: dictations grouped by day with the transcript and the result"></p>
@@ -206,6 +208,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   `%LOCALAPPDATA%\HyperRust\logs\history.jsonl`; only when history is on and you fill in "History
   server" are the newest entries also sent to that address. The application log contains no dictated
   text. After a crash the app also sends the report described below.
+- After start-up and then once a day the app downloads OpenRouter's public model list, without a key
+  or any data of yours, to check for a newer speech recognition model.
 - Settings: `%APPDATA%\HyperRust\settings.json`. You can turn history off on the "General"
   page.
 

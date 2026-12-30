@@ -2,8 +2,8 @@
 //! in the settings window, and the models added recently for the "Nowe
 //! modele" card of the overview page. ElevenLabs and xAI do not list their
 //! STT models in an API (`/v1/models` has only their other models), so those
-//! lists are built in from their docs (15.10.2026). OpenAI and OpenRouter
-//! lists come from their APIs.
+//! lists are built in from their docs (ElevenLabs 30.12.2026, xAI 15.10.2026).
+//! OpenAI and OpenRouter lists come from their APIs.
 
 use std::time::Duration;
 
@@ -153,16 +153,17 @@ fn parse_price(pricing: &Value, transcription: bool) -> Option<Price> {
 }
 
 /// Models the app knows without asking the provider, with USD per hour of
-/// audio from the providers' price lists (15.10.2026; the gpt-4o models are
-/// billed per token, these are OpenAI's per-minute estimates).
+/// audio from the providers' price lists (ElevenLabs 30.12.2026, the others
+/// 15.10.2026; the gpt-4o models are billed per token, these are OpenAI's
+/// per-minute estimates).
 pub fn builtin_stt(provider: SttProviderKind) -> SttModels {
     let list = |models: &[(&str, Option<f64>)]| {
         models.iter().map(|&(id, usd)| CatalogModel::known(id, usd)).collect::<Vec<_>>()
     };
     match provider {
         SttProviderKind::ElevenLabs => SttModels {
-            batch: list(&[("scribe_v2", Some(0.22)), ("scribe_v1", None)]),
-            realtime: list(&[("scribe_v2_realtime", Some(0.39))]),
+            batch: list(&[("scribe_v3", Some(0.20)), ("scribe_v2", Some(0.20)), ("scribe_v1", None)]),
+            realtime: list(&[("scribe_v3_live", Some(0.22)), ("scribe_v2_realtime", Some(0.22))]),
         },
         // One model for files and the WebSocket, streaming costs double.
         SttProviderKind::Xai => SttModels {
@@ -257,7 +258,8 @@ pub async fn get_list(request: RequestBuilder) -> Result<Vec<CatalogModel>> {
 }
 
 /// Where a model a provider calls `id` sits in OpenRouter's STT catalog
-/// (`scribe_v2_realtime` → `elevenlabs/scribe-v2`), to compare dates.
+/// (`scribe_v2_realtime` → `elevenlabs/scribe-v2`), to compare dates. The
+/// catalog has no live variants and names xAI's models differently.
 pub fn openrouter_stt_id(provider: SttProviderKind, id: &str) -> String {
     let vendor = match provider {
         SttProviderKind::OpenRouter => return id.to_string(),
@@ -265,8 +267,26 @@ pub fn openrouter_stt_id(provider: SttProviderKind, id: &str) -> String {
         SttProviderKind::Xai => "x-ai",
         SttProviderKind::OpenAi => "openai",
     };
-    let id = id.to_lowercase().replace('_', "-");
-    format!("{vendor}/{}", id.strip_suffix("-realtime").unwrap_or(&id))
+    let id = id
+        .to_lowercase()
+        .replace('_', "-")
+        .replace("grok-voice-transcribe", "grok-stt")
+        .replace("gpt-live-transcribe", "gpt-transcribe");
+    let base = id.strip_suffix("-realtime").or_else(|| id.strip_suffix("-live")).unwrap_or(&id);
+    format!("{vendor}/{base}")
+}
+
+/// The newest model of the same vendor added after `yours` (as the catalog
+/// names it). `None` when the catalog lacks `yours`: without its date nothing
+/// can be called newer. Some models are listed only as a variant (`:free`),
+/// so variants count, but not those of `yours`, and a base model goes first.
+pub fn newer<'a>(models: &'a [CatalogModel], yours: &str) -> Option<&'a CatalogModel> {
+    let mine = models.iter().find(|m| m.id == yours)?;
+    let since = mine.created?;
+    models
+        .iter()
+        .filter(|m| m.owner == mine.owner && m.created > Some(since) && openrouter_base_id(&m.id) != openrouter_base_id(yours))
+        .max_by_key(|m| (m.created, !m.id.contains(':')))
 }
 
 /// Vendor of a model id without a catalog entry.
@@ -361,6 +381,42 @@ mod tests {
     }
 
     #[test]
+    fn newer_needs_the_date_of_your_model_and_ignores_age() {
+        let models = catalog();
+        let find = |provider, id: &str| newer(&models, &openrouter_stt_id(provider, id)).map(|m| m.id.as_str());
+        assert_eq!(find(SttProviderKind::ElevenLabs, "scribe_v2_realtime"), Some("elevenlabs/scribe-v3"));
+        assert_eq!(find(SttProviderKind::ElevenLabs, "scribe_v3_live"), None);
+        // A misspelt or unknown model has no date to compare with.
+        assert_eq!(find(SttProviderKind::ElevenLabs, "scribe_v9"), None);
+        assert_eq!(find(SttProviderKind::OpenRouter, "google/gemini-3.5-transcribe"), None);
+
+        let list = parse_list(
+            &serde_json::json!({"data": [
+                {"id": "mistralai/voxtral-3-0:batch", "created": 100},
+                {"id": "mistralai/voxtral-3-1", "created": 200},
+                {"id": "mistralai/voxtral-3-1:batch", "created": 200},
+                {"id": "fish-audio/transcribe-1", "created": 100},
+                {"id": "fish-audio/transcribe-2:free", "created": 200},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let find = |yours| newer(&list, yours).map(|m| m.id.as_str());
+        assert_eq!(find("mistralai/voxtral-3-0:batch"), Some("mistralai/voxtral-3-1"));
+        assert_eq!(find("mistralai/voxtral-3-1"), None);
+        // Listed only as a variant.
+        assert_eq!(find("fish-audio/transcribe-1"), Some("fish-audio/transcribe-2:free"));
+    }
+
+    #[test]
+    fn provider_names_match_the_catalog() {
+        // Ids of the catalog of 30.12.2026.
+        assert_eq!(openrouter_stt_id(SttProviderKind::ElevenLabs, "scribe_v3_live"), "elevenlabs/scribe-v3");
+        assert_eq!(openrouter_stt_id(SttProviderKind::Xai, "grok-voice-transcribe-2.0"), "x-ai/grok-stt-2.0");
+        assert_eq!(openrouter_stt_id(SttProviderKind::OpenAi, "gpt-live-transcribe"), "openai/gpt-transcribe");
+    }
+
+    #[test]
     fn builtin_lists_contain_the_defaults() {
         let defaults = crate::config::SttModels::default();
         let has = |list: &[CatalogModel], id: &str| list.iter().any(|m| m.id == id);
@@ -440,8 +496,8 @@ mod tests {
 
     #[test]
     fn hourly_price_follows_streaming() {
-        assert_eq!(stt_hourly_price(SttProviderKind::ElevenLabs, "scribe_v2_realtime", true), Some(0.39));
-        assert_eq!(stt_hourly_price(SttProviderKind::ElevenLabs, "scribe_v2", false), Some(0.22));
+        assert_eq!(stt_hourly_price(SttProviderKind::ElevenLabs, "scribe_v3_live", true), Some(0.22));
+        assert_eq!(stt_hourly_price(SttProviderKind::ElevenLabs, "scribe_v3", false), Some(0.20));
         assert_eq!(stt_hourly_price(SttProviderKind::Xai, "grok-voice-transcribe-2.0", true), Some(0.20));
         assert_eq!(stt_hourly_price(SttProviderKind::ElevenLabs, "scribe_v1", false), None);
         assert_eq!(stt_hourly_price(SttProviderKind::OpenRouter, "microsoft/mai-transcribe-2", false), None);

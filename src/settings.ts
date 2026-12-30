@@ -350,6 +350,7 @@ function rerender(): void {
   if (!settings) return;
   renderSttInUse();
   renderKeyBadges();
+  renderModelNotice();
   renderModelPick();
   renderSttPicks();
   renderModes();
@@ -706,8 +707,8 @@ $<HTMLSelectElement>("stt_provider").addEventListener("change", () => {
 
 /** Defaults in `config.rs`. */
 const STT_RECOMMENDED: Record<string, string> = {
-  elevenlabs: "scribe_v2",
-  elevenlabs_realtime: "scribe_v2_realtime",
+  elevenlabs: "scribe_v3",
+  elevenlabs_realtime: "scribe_v3_live",
   xai: "grok-voice-transcribe-2.0",
   openai: "gpt-transcribe",
   openai_realtime: "gpt-live-transcribe",
@@ -717,6 +718,8 @@ const STT_RECOMMENDED: Record<string, string> = {
 const NEW_DAYS = 45;
 /** Fetched lists per provider, for this window. */
 const sttModelLists = new Map<SttProvider, SttModelList>();
+/** Lists to fetch again; the old one serves until the new one arrives. */
+const staleSttLists = new Set<SttProvider>();
 let sttModelsLoading = "";
 
 const sttProviderOf = (key: string) => key.replace(/_realtime$/, "") as SttProvider;
@@ -770,15 +773,17 @@ const STT_PRICE_NOTE: Record<SttProvider, Key> = {
   openrouter: "priceNoteOpenRouter",
 };
 
-/** Fetch the selected provider's STT models once per window. */
+/** Fetch the selected provider's STT models once per window, again when they went stale. */
 async function loadSttModels(): Promise<void> {
   const provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
-  if (sttModelLists.has(provider)) status("stt-models-status", t(STT_PRICE_NOTE[provider]));
-  if (sttModelLists.has(provider) || sttModelsLoading === provider) return;
+  const fresh = sttModelLists.has(provider) && !staleSttLists.has(provider);
+  if (fresh) status("stt-models-status", t(STT_PRICE_NOTE[provider]));
+  if (fresh || sttModelsLoading === provider) return;
   sttModelsLoading = provider;
   status("stt-models-status", t("loadingModels"));
   try {
     sttModelLists.set(provider, await invoke<SttModelList>("list_stt_models", { provider }));
+    staleSttLists.delete(provider);
     status("stt-models-status", t(STT_PRICE_NOTE[provider]));
   } catch (e) {
     status("stt-models-status", t("modelsFailed", { error: errorText(e) }), true);
@@ -1673,6 +1678,49 @@ $<HTMLButtonElement>("ov-refresh").addEventListener("click", () => {
   void loadOverview();
 });
 
+// ---------- bar: a newer speech recognition model ----------
+
+/** `model_watch::ModelNotice`. */
+interface ModelNotice {
+  owner: string;
+  name: string;
+  created: number;
+  yours: string;
+}
+
+let modelNotice: ModelNotice | null = null;
+
+function renderModelNotice(): void {
+  const n = modelNotice;
+  $<HTMLElement>("model-notice-text").textContent = n
+    ? t("modelNotice", { name: n.name, date: fmt.day.format(n.created * 1000), yours: n.yours })
+    : "";
+  $<HTMLElement>("model-notice").hidden = !n;
+}
+
+/** Ask about the saved settings; after a failure the bar stays as it was. */
+async function loadModelNotice(): Promise<void> {
+  try {
+    modelNotice = await invoke<ModelNotice | null>("get_model_notice");
+  } catch (e) {
+    console.error(e);
+  }
+  renderModelNotice();
+}
+
+$<HTMLButtonElement>("model-notice-change").addEventListener("click", () => showPage("stt"));
+$<HTMLButtonElement>("model-notice-close").addEventListener("click", async () => {
+  if (!modelNotice) return;
+  const { owner, created } = modelNotice;
+  await invoke("dismiss_model_notice", { owner, created });
+  await loadModelNotice();
+});
+void listen("model-notice", () => {
+  void loadModelNotice();
+  // The announced model must be on the list the next time the page opens.
+  for (const provider of sttModelLists.keys()) staleSttLists.add(provider);
+});
+
 // ---------- overview: new models ----------
 
 function newsCard(
@@ -1965,7 +2013,10 @@ $<HTMLButtonElement>("save").addEventListener("click", async () => {
       rereadUpdateSoon();
     }
     if (currentPage === "history") renderHistory();
-    if (overviewInputs(settings) !== before) void loadOverview();
+    if (overviewInputs(settings) !== before) {
+      void loadOverview();
+      void loadModelNotice();
+    }
   } catch (e) {
     status("save-status", errorText(e), true);
     btn.disabled = false;
@@ -2023,5 +2074,5 @@ applyLanguage(rememberedLang());
 showPage(decodeURIComponent(location.hash.slice(1)) || "overview");
 window.setInterval(() => void loadTimings(), 5000);
 load()
-  .then(loadOverview)
+  .then(() => Promise.all([loadOverview(), loadModelNotice()]))
   .catch((e) => status("save-status", errorText(e), true));

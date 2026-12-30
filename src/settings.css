@@ -168,6 +168,29 @@ main {
   padding: 18px 24px 72px;
 }
 
+/* A bar above every page. */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 900px;
+  box-sizing: border-box;
+  margin-bottom: 14px;
+  padding: 8px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+
+.notice span {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice button {
+  flex: none;
+}
+
 .page {
   max-width: 720px;
 }

@@ -41,6 +41,8 @@ enigo = "0.6"
 cpal = "0.18"
 winreg = "0.56"
 clipboard-win = "5"
+# Notifications are WinRT, which windows-sys does not cover.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Storage_FileSystem",

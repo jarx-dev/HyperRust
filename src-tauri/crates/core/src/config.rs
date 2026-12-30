@@ -107,8 +107,8 @@ pub struct SttModels {
 impl Default for SttModels {
     fn default() -> Self {
         Self {
-            elevenlabs: "scribe_v2".into(),
-            elevenlabs_realtime: "scribe_v2_realtime".into(),
+            elevenlabs: "scribe_v3".into(),
+            elevenlabs_realtime: "scribe_v3_live".into(),
             xai: "grok-voice-transcribe-2.0".into(),
             openai: "gpt-transcribe".into(),
             openai_realtime: "gpt-live-transcribe".into(),
@@ -166,6 +166,15 @@ impl SttSettings {
             SttProviderKind::Xai => &self.models.xai,
             SttProviderKind::OpenAi => &self.models.openai_realtime,
             SttProviderKind::OpenRouter => &self.models.openrouter,
+        }
+    }
+
+    /// The model a dictation starts with: live, where the provider has it.
+    pub fn active_model(&self) -> &str {
+        if self.streaming && self.provider != SttProviderKind::OpenRouter {
+            self.realtime_model()
+        } else {
+            self.batch_model()
         }
     }
 }

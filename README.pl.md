@@ -89,6 +89,8 @@ hook klawiatury (WH_KEYBOARD_LL) → mikrofon (WASAPI, 16 kHz mono, 300 ms sprze
 - Saldo ElevenLabs i OpenRouter z prognozą, na ile starczy, także w dymku ikony w zasobniku.
 - Nowe modele STT i LLM z ostatnich 45 dni, zużycie z 7 i 30 dni, czasy etapów i koszt każdego
   dyktowania.
+- Gdy firma, z której modelu rozpoznawania mowy korzystasz, doda nowszy, dowiesz się z powiadomienia
+  Windows (raz) i z belki w oknie ustawień.
 - Historia dyktowań z wyszukiwarką: surowa transkrypcja obok wklejonego tekstu.
 
 <p align="center"><img src="docs/screenshots/history.png" alt="Strona Historia: dyktowania pogrupowane po dniach z transkrypcją i wynikiem"></p>
@@ -211,6 +213,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   tylko gdy historia jest włączona i wypełnisz pole „Serwer historii”, najnowsze wpisy idą też na ten
   adres. Dziennik aplikacji nie zawiera dyktowanego tekstu. Po awarii aplikacja wysyła też raport
   opisany niżej.
+- Po starcie, a potem raz na dobę aplikacja pobiera publiczną listę modeli OpenRouter, bez klucza
+  i bez Twoich danych, żeby sprawdzić, czy jest nowszy model rozpoznawania mowy.
 - Ustawienia: `%APPDATA%\HyperRust\settings.json`. Historię wyłączysz na stronie „Ogólne”.
 
 ## Raporty o awariach
