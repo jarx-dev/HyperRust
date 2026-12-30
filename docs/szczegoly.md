@@ -18,7 +18,7 @@ Model wybierasz z listy na stronie „Rozpoznawanie mowy”, a „Wpisz inną na
 - OpenAI: `GET /v1/models` z twoim kluczem, tylko modele z `transcribe` albo `whisper` w nazwie; bez klucza lista wbudowana;
 - ElevenLabs i xAI: lista wbudowana według dokumentacji (ElevenLabs z 30.12.2026, xAI z 15.10.2026), bo ich API nie podaje modeli STT (`/v1/models` w ElevenLabs zwraca tylko modele mowy syntetycznej).
 
-Po starcie, a potem raz na dobę aplikacja porównuje używany model z katalogiem OpenRouter (publiczny, bez klucza). Gdy ta sama firma dodała nowszy model, pokazuje jedno powiadomienie Windows (kliknięcie otwiera stronę „Rozpoznawanie mowy”) i belkę na górze okna ustawień. Belka znika po zmianie modelu albo po „Ukryj” i wraca dopiero przy jeszcze nowszym modelu. Katalog nie ma wariantów na żywo, więc `scribe_v3_live` odpowiada tam `elevenlabs/scribe-v3`, a data premiery bywa późniejsza o kilka dni. O modelu, którego katalog nie zna, powiadomienia ani belki nie ma. Co już pokazała, zapisuje w `model-news.json` obok `settings.json`.
+Po starcie, a potem raz na dobę aplikacja porównuje używany model z katalogiem OpenRouter (publiczny, bez klucza). Gdy ta sama firma dodała nowszy model, pokazuje jedno powiadomienie Windows (kliknięcie otwiera stronę „Rozpoznawanie mowy”) i belkę na górze okna ustawień. Belka znika po przejściu na najnowszy model albo po „Ukryj”; ukryta wraca dopiero przy jeszcze nowszym modelu. Katalog nie ma wariantów na żywo, więc `scribe_v3_live` odpowiada tam `elevenlabs/scribe-v3`, a data premiery bywa późniejsza o kilka dni. O modelu, którego katalog nie zna, powiadomienia ani belki nie ma. Co już pokazała, zapisuje w `model-news.json` obok `settings.json`.
 
 Model domyślny ma dopisek „zalecany”, a model dodany do katalogu w ostatnich 45 dniach „nowy” z datą. Te same listy wypisuje `cargo run -p hyperrust-core --example catalog`.
 
@@ -62,6 +62,7 @@ Test dymny bez GUI na serwerze z Linuksem (ta sama ścieżka co w aplikacji, `ex
 |---|---|---|
 | ElevenLabs `scribe_v2_realtime`, streaming | 206–402 (20 przebiegów) | ~250 ms |
 | ElevenLabs realtime, krótkie 2,69 s | 197–296 (6) | ~240 ms |
+| ElevenLabs `scribe_v3_live`, streaming, trzy nagrania 10–13 s (30.12.2026; `scribe_v2_realtime` na tych samych: 171–187) | 179–186 (3) | ~180 ms |
 | ElevenLabs `scribe_v2`, wsadowo | 892–1406 (6) | ~1250 ms |
 | OpenRouter `openai/gpt-transcribe`, wsadowo | 963–1324 (6) | ~1020 ms |
 

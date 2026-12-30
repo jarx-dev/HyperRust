@@ -1711,7 +1711,12 @@ $<HTMLButtonElement>("model-notice-close").addEventListener("click", async () =>
   await invoke("dismiss_model_notice", { owner, created });
   await loadModelNotice();
 });
-void listen("model-notice", () => void loadModelNotice());
+void listen("model-notice", () => {
+  void loadModelNotice();
+  // The announced model must be on the list too.
+  sttModelLists.clear();
+  if (currentPage === "stt") void loadSttModels();
+});
 
 // ---------- overview: new models ----------
 

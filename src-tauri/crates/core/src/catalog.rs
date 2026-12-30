@@ -278,14 +278,15 @@ pub fn openrouter_stt_id(provider: SttProviderKind, id: &str) -> String {
 
 /// The newest model of the same vendor added after `yours` (as the catalog
 /// names it). `None` when the catalog lacks `yours`: without its date nothing
-/// can be called newer.
+/// can be called newer. Some models are listed only as a variant (`:free`),
+/// so variants count, but not those of `yours`, and a base model goes first.
 pub fn newer<'a>(models: &'a [CatalogModel], yours: &str) -> Option<&'a CatalogModel> {
     let mine = models.iter().find(|m| m.id == yours)?;
     let since = mine.created?;
     models
         .iter()
-        .filter(|m| m.owner == mine.owner && !m.id.contains(':') && m.created > Some(since))
-        .max_by_key(|m| m.created)
+        .filter(|m| m.owner == mine.owner && m.created > Some(since) && openrouter_base_id(&m.id) != openrouter_base_id(yours))
+        .max_by_key(|m| (m.created, !m.id.contains(':')))
 }
 
 /// Vendor of a model id without a catalog entry.
@@ -393,13 +394,18 @@ mod tests {
             &serde_json::json!({"data": [
                 {"id": "mistralai/voxtral-3-0:batch", "created": 100},
                 {"id": "mistralai/voxtral-3-1", "created": 200},
-                {"id": "mistralai/voxtral-3-1:batch", "created": 201},
+                {"id": "mistralai/voxtral-3-1:batch", "created": 200},
+                {"id": "fish-audio/transcribe-1", "created": 100},
+                {"id": "fish-audio/transcribe-2:free", "created": 200},
             ]})
             .to_string(),
         )
         .unwrap();
-        // The STT catalog lists variants, some of them without the base model.
-        assert_eq!(newer(&list, "mistralai/voxtral-3-0:batch").unwrap().id, "mistralai/voxtral-3-1");
+        let find = |yours| newer(&list, yours).map(|m| m.id.as_str());
+        assert_eq!(find("mistralai/voxtral-3-0:batch"), Some("mistralai/voxtral-3-1"));
+        assert_eq!(find("mistralai/voxtral-3-1"), None);
+        // Listed only as a variant.
+        assert_eq!(find("fish-audio/transcribe-1"), Some("fish-audio/transcribe-2:free"));
     }
 
     #[test]

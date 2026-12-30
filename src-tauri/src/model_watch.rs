@@ -21,6 +21,7 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 /// The loop wakes hourly and asks the catalog when the last answer is a day
 /// old: one long sleep would drift with every suspend of a laptop.
 const WAKE: Duration = Duration::from_secs(3_600);
+const RETRY: Duration = Duration::from_secs(60);
 const CATALOG_AGE_S: u64 = 86_400;
 /// The catalog and the notification wait until no dictation ran for this long.
 const QUIET_MS: u64 = 5_000;
@@ -117,6 +118,10 @@ pub fn dismiss_model_notice(owner: String, created: u64) {
     });
 }
 
+fn now_s() -> u64 {
+    crate::history::now_ms() / 1000
+}
+
 /// No request, disk write or notification during a dictation or a recording.
 async fn wait_until_quiet(state: &AppState) {
     while !state.is_idle(QUIET_MS) {
@@ -129,13 +134,12 @@ pub async fn run(app: AppHandle) {
     let mut fetched_at: Option<u64> = None;
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
     loop {
-        let now = crate::history::now_ms() / 1000;
-        if fetched_at.is_none_or(|t| now.abs_diff(t) >= CATALOG_AGE_S) {
+        if fetched_at.is_none_or(|t| now_s().abs_diff(t) >= CATALOG_AGE_S) {
             wait_until_quiet(&state).await;
             match catalog::get_list(state.http.get(catalog::OPENROUTER_STT_URL)).await {
                 Ok(models) => {
                     *CATALOG.lock().expect("model catalog") = models;
-                    fetched_at = Some(now);
+                    fetched_at = Some(now_s());
                     // An open settings window asks for the bar again.
                     let _ = app.emit("model-notice", ());
                 }
@@ -149,7 +153,8 @@ pub async fn run(app: AppHandle) {
                 notify(&app, n);
             }
         }
-        tokio::time::sleep(WAKE).await;
+        // Right after login the network may not be up yet.
+        tokio::time::sleep(if fetched_at.is_some() { WAKE } else { RETRY }).await;
     }
 }
 
