@@ -254,7 +254,7 @@ async fn main() {
         let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, TARGET_RATE as usize / 4);
         let (stt_res, released) = tokio::join!(stt_fut, feeder);
         tl.released = Some(released.expect("feeder"));
-        let mut outcome = match stt_res {
+        let outcome = match stt_res {
             Ok(o) => o,
             Err(e) => {
                 println!("run {run}: błąd STT: {e}");
@@ -271,7 +271,6 @@ async fn main() {
             match post_process(&client, &settings.llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
                 Ok(out) => {
                     tl.llm_first_token = out.first_token;
-                    tl.llm_done = Some(Instant::now());
                     llm_cost_usd = out.cost_usd;
                     if out.text.trim().is_empty() {
                         outcome_label = "llm_empty_raw".into();
@@ -279,11 +278,11 @@ async fn main() {
                         final_text = out.text;
                     }
                 }
-                Err(e) => {
-                    tl.llm_done = Some(Instant::now());
-                    outcome_label = format!("llm_error:{e}");
-                }
+                Err(e) => outcome_label = format!("llm_error:{e}"),
             }
+        }
+        if mode.post_process {
+            tl.llm_done = Some(Instant::now());
         }
         final_text = hyperrust_core::dictionary::apply(&final_text, &settings.stt.dictionary);
         tl.pasted = Some(Instant::now());

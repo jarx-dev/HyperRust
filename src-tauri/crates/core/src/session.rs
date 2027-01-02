@@ -26,9 +26,8 @@ pub struct SttOutcome {
     pub streamed: bool,
     /// The provider failed and the offline model recognized the recording.
     pub offline: bool,
-    /// Running check whether the AI is out of reach too; only after the speech
-    /// provider gave no answer. See [`Self::skips_llm`].
-    ai_gone: Option<AbortOnDrop<bool>>,
+    /// Only after the speech provider gave no answer. See [`Self::skips_llm`].
+    ai_check: Option<AiCheck>,
     /// Why streaming was abandoned for a batch request, or the cloud for the
     /// offline model.
     pub fallback_reason: Option<String>,
@@ -40,11 +39,20 @@ pub struct SttOutcome {
     pub key_index: usize,
 }
 
+/// Asks on while the offline model works, so the answer is up to date when the
+/// transcript is ready.
+#[derive(Debug)]
+struct AiCheck {
+    probe: Probe,
+    failure: Instant,
+    grace: Duration,
+}
+
 impl SttOutcome {
     /// Whether to skip post-processing, because the AI cannot be reached either.
-    pub async fn skips_llm(&mut self) -> bool {
-        match self.ai_gone.take() {
-            Some(mut check) => (&mut check.0).await.unwrap_or(false),
+    pub async fn skips_llm(&self) -> bool {
+        match &self.ai_check {
+            Some(c) => c.probe.gone_after(c.failure, c.grace).await,
             None => false,
         }
     }
@@ -60,7 +68,6 @@ const OFFLINE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 
 /// Aborts the streaming task when dropped, so a cancelled dictation (Escape,
 /// a too-short tap, a newer recording) also stops sending audio upstream.
-#[derive(Debug)]
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
@@ -184,7 +191,10 @@ pub async fn transcribe(
     let stream = live_task.map(|task| LiveStream { task, connecting, connected: connected.clone() });
     let link = probe.map(|probe| Link { probe, connected, uploading: AtomicBool::new(false), samples: audio.len() });
     let result = match &link {
-        Some(link) if link.gone() => Err(no_answer()), // nothing is sent
+        Some(link) if link.gone() => {
+            drop(stream); // nothing is sent, also if the network comes back
+            Err(no_answer())
+        }
         Some(link) => tokio::select! {
             biased;
             result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, Some(link)) => result,
@@ -202,22 +212,19 @@ pub async fn transcribe(
     tracing::warn!("{}: {failed}; rozpoznaję na komputerze ({})", stt_settings.provider.label(), offline::LABEL);
     // A refused key or missing credits say nothing about the network. An AI
     // without an address (CLI) is out of reach when the speech provider is.
-    let ai_gone = matches!(failed, Error::Network(_) | Error::Timeout(_)).then(|| {
+    let ai_check = if matches!(failed, Error::Network(_) | Error::Timeout(_)) {
         let (failure, grace) = (Instant::now(), if link.gone() { Duration::ZERO } else { AI_GRACE });
         let probe = ai.or_else(|| link.trusted().then_some(link.probe));
-        AbortOnDrop(tokio::spawn(async move {
-            match probe {
-                Some(p) => p.gone_after(failure, grace).await,
-                None => false,
-            }
-        }))
-    });
+        probe.map(|probe| AiCheck { probe, failure, grace })
+    } else {
+        None
+    };
     match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
         Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
             text,
             streamed: false,
             offline: true,
-            ai_gone,
+            ai_check,
             fallback_reason: Some(failed.to_string()),
             audio_samples: audio.len(),
             connected_at,
@@ -282,7 +289,7 @@ async fn cloud(
                     text: text.trim().to_string(),
                     streamed: true,
                     offline: false,
-                    ai_gone: None,
+                    ai_check: None,
                     fallback_reason: None,
                     audio_samples: audio.len(),
                     connected_at,
@@ -309,8 +316,9 @@ async fn cloud(
         if link.gone() {
             return Err(no_answer());
         }
-        // With an answer already overdue, don't wait longer for it.
-        link.uploading.store(!link.probe.silent(ANSWER_OVERDUE), Ordering::Relaxed);
+        // Only a link known to be alive gets the longer limit.
+        let alive = link.probe.answered().is_some_and(|at| at.elapsed() < ANSWER_OVERDUE);
+        link.uploading.store(alive, Ordering::Relaxed);
     }
 
     // Only after a failed stream: a batch-only model may be slow and still fine.
@@ -333,7 +341,7 @@ async fn cloud(
         text,
         streamed: false,
         offline: false,
-        ai_gone: None,
+        ai_check: None,
         fallback_reason,
         audio_samples: audio.len(),
         connected_at,
@@ -474,7 +482,7 @@ mod tests {
             text: "x".into(),
             streamed: true,
             offline: false,
-            ai_gone: None,
+            ai_check: None,
             fallback_reason: None,
             audio_samples: minute,
             connected_at: None,

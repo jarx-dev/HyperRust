@@ -86,6 +86,8 @@ impl Probe {
             async move {
                 let mut questions = tokio::task::JoinSet::new();
                 let mut tick = tokio::time::interval(ASK_EVERY);
+                // After a suspended computer wakes up, don't ask for the whole break.
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {
@@ -121,10 +123,11 @@ impl Probe {
     }
 
     /// Whether the service is out of reach after `failure` of another one:
-    /// waits for a newer answer, at least `grace` and until [`SILENCE`].
+    /// waits for a recent answer from after it, at least `grace` and until
+    /// [`SILENCE`].
     pub async fn gone_after(&self, failure: Instant, grace: Duration) -> bool {
         loop {
-            if self.answered().is_some_and(|at| at > failure) {
+            if self.answered().is_some_and(|at| at > failure && at.elapsed() < ANSWER_OVERDUE) {
                 return false;
             }
             if failure.elapsed() >= grace && self.silent(SILENCE) {
