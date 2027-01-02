@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use hyperrust_core::audio::{parse_wav, resample_i16, TARGET_RATE};
 use hyperrust_core::config::{LlmBackend, SecretKey, Settings};
-use hyperrust_core::http::build_client;
+use hyperrust_core::http::{build_client, Probe};
 use hyperrust_core::modes::RAW_MODE_ID;
 use hyperrust_core::session::{llm_label, post_process, stt_cost, transcribe};
 use hyperrust_core::stt::live::{self, LiveEvent, LiveOptions, LiveProtocol, WsOut};
@@ -249,7 +249,9 @@ async fn main() {
             }
             Instant::now() // key release
         });
-        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), rx, TARGET_RATE as usize / 4);
+        let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
+        let ai_probe = ai_url.filter(|_| offline_model.is_some() && mode.post_process).map(Probe::start);
+        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, TARGET_RATE as usize / 4);
         let (stt_res, released) = tokio::join!(stt_fut, feeder);
         tl.released = Some(released.expect("feeder"));
         let outcome = match stt_res {
@@ -264,13 +266,11 @@ async fn main() {
         let mut final_text = outcome.text.clone();
         let mut outcome_label = "ok".to_string();
         let mut llm_cost_usd = None;
-        if mode.post_process {
-            let mut llm = settings.llm.clone();
-            outcome.limit_llm(&mut llm);
-            match post_process(&client, &llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
+        let with_ai = mode.post_process && !outcome.skips_llm().await;
+        if with_ai {
+            match post_process(&client, &settings.llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
                 Ok(out) => {
                     tl.llm_first_token = out.first_token;
-                    tl.llm_done = Some(Instant::now());
                     llm_cost_usd = out.cost_usd;
                     if out.text.trim().is_empty() {
                         outcome_label = "llm_empty_raw".into();
@@ -278,11 +278,11 @@ async fn main() {
                         final_text = out.text;
                     }
                 }
-                Err(e) => {
-                    tl.llm_done = Some(Instant::now());
-                    outcome_label = format!("llm_error:{e}");
-                }
+                Err(e) => outcome_label = format!("llm_error:{e}"),
             }
+        }
+        if mode.post_process {
+            tl.llm_done = Some(Instant::now());
         }
         final_text = hyperrust_core::dictionary::apply(&final_text, &settings.stt.dictionary);
         tl.pasted = Some(Instant::now());
@@ -291,7 +291,7 @@ async fn main() {
             mode: mode.id.clone(),
             stt: if outcome.offline { offline::LABEL } else { args.provider.label() }.into(),
             streamed: outcome.streamed,
-            llm: if mode.post_process { llm_label(&settings.llm) } else { String::new() },
+            llm: if with_ai { llm_label(&settings.llm) } else { String::new() },
             chars: final_text.chars().count(),
             outcome: outcome_label,
             stt_cost_usd: stt_cost.map(|(usd, _)| usd),

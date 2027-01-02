@@ -1,6 +1,8 @@
 //! One dictation, minus the OS: audio chunks in, transcript (and optional
 //! post-processed text) out. Shared by the app and the headless smoke test.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::Client;
@@ -11,20 +13,21 @@ use crate::catalog;
 use crate::config::{LlmBackend, LlmSettings, SttSettings};
 use crate::dictionary::DictionaryEntry;
 use crate::error::{Error, Result};
+use crate::http::{Probe, ANSWER_OVERDUE, SILENCE};
 use crate::llm::{self, CliKind, LlmOutput};
 use crate::modes::Mode;
 use crate::stt::offline::{self, OfflineModel};
 use crate::stt::{self, live, SttProviderKind, SttRequest};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SttOutcome {
     pub text: String,
     /// The transcript came from the streaming session (no batch fallback).
     pub streamed: bool,
     /// The provider failed and the offline model recognized the recording.
     pub offline: bool,
-    /// The provider could not be reached, so other services may not be either.
-    pub unreachable: bool,
+    /// Only after the speech provider gave no answer. See [`Self::skips_llm`].
+    ai_check: Option<AiCheck>,
     /// Why streaming was abandoned for a batch request, or the cloud for the
     /// offline model.
     pub fallback_reason: Option<String>,
@@ -36,16 +39,24 @@ pub struct SttOutcome {
     pub key_index: usize,
 }
 
+/// Asks on while the offline model works, so the answer is up to date when the
+/// transcript is ready.
+#[derive(Debug)]
+struct AiCheck {
+    probe: Probe,
+    failure: Instant,
+    grace: Duration,
+}
+
 impl SttOutcome {
-    /// Without a network, don't wait the full limit for post-processing too.
-    pub fn limit_llm(&self, llm: &mut LlmSettings) {
-        if self.unreachable {
-            llm.timeout_ms = llm.timeout_ms.min(UNREACHABLE_LLM_TIMEOUT_MS);
+    /// Whether to skip post-processing, because the AI cannot be reached either.
+    pub async fn skips_llm(&self) -> bool {
+        match &self.ai_check {
+            Some(c) => c.probe.gone_after(c.failure, c.grace).await,
+            None => false,
         }
     }
 }
-
-const UNREACHABLE_LLM_TIMEOUT_MS: u64 = 6_000;
 
 /// Extra time, on top of the final-transcript timeout, for flushing the audio
 /// backlog to the socket after the key release.
@@ -69,7 +80,47 @@ struct LiveStream {
     task: AbortOnDrop<Result<String>>,
     /// Still to come: the stream was not connected at the key release.
     connecting: Option<oneshot::Receiver<Instant>>,
+    /// Set when it connects after all.
+    connected: Arc<AtomicBool>,
 }
+
+/// Whether the speech provider can still be reached after the key release.
+struct Link {
+    probe: Probe,
+    /// The stream connected at some point.
+    connected: Arc<AtomicBool>,
+    /// The whole recording is being sent by a link that was alive: if it is
+    /// slow, that holds up the probe's answers too.
+    uploading: AtomicBool,
+    samples: usize,
+}
+
+impl Link {
+    /// A connected stream outweighs a probe that never got an answer.
+    fn trusted(&self) -> bool {
+        self.probe.answered().is_some() || !self.connected.load(Ordering::Relaxed)
+    }
+
+    fn gone(&self) -> bool {
+        let uploading = self.uploading.load(Ordering::Relaxed);
+        self.trusted() && self.probe.silent(if uploading { patience(self.samples) } else { SILENCE })
+    }
+
+    /// Ends when the provider is out of reach.
+    async fn lost(&self) {
+        while !self.gone() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn no_answer() -> Error {
+    Error::Network(crate::tr!("no answer", "brak odpowiedzi"))
+}
+
+/// After a failure that the probes did not see coming (a slow upload, a short
+/// break), the AI gets this long to answer before it is skipped.
+const AI_GRACE: Duration = Duration::from_millis(1_500);
 
 /// Collect the recording from `input` (closed on key release) and transcribe
 /// it, streaming while the user speaks when the provider supports it and
@@ -80,18 +131,23 @@ struct LiveStream {
 /// [`Error::key_unusable`]) the recording goes to the next one as a batch request.
 ///
 /// When the provider fails altogether, `offline` recognizes the recording on
-/// this computer, less accurately.
+/// this computer, less accurately. When the provider cannot be reached at all
+/// (no internet), that happens right after the key release. `ai` is the probe of
+/// the post-processing endpoint, if it has an address: one on this computer or
+/// in the local network works without internet too.
 pub async fn transcribe(
     client: &Client,
     stt_settings: &SttSettings,
     api_keys: &[String],
     offline: Option<&OfflineModel>,
+    ai: Option<Probe>,
     mut input: mpsc::UnboundedReceiver<Vec<i16>>,
     min_samples: usize,
 ) -> Result<SttOutcome> {
     let Some(first_key) = api_keys.first() else {
         return Err(Error::MissingKey(stt_settings.provider.label()));
     };
+    let probe = offline.map(|_| Probe::start(stt_settings.provider.base_url()));
     let mut connected_rx: Option<oneshot::Receiver<Instant>> = None;
     let mut live_tx: Option<mpsc::UnboundedSender<Vec<i16>>> = None;
     let mut live_task = None;
@@ -131,21 +187,44 @@ pub async fn transcribe(
         return Err(Error::NoSpeech); // dropping `live_task` aborts the stream
     }
 
-    let stream = live_task.map(|task| LiveStream { task, connecting });
-    let failed = match cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()).await {
+    let connected = Arc::new(AtomicBool::new(connected_at.is_some()));
+    let stream = live_task.map(|task| LiveStream { task, connecting, connected: connected.clone() });
+    let link = probe.map(|probe| Link { probe, connected, uploading: AtomicBool::new(false), samples: audio.len() });
+    let result = match &link {
+        Some(link) if link.gone() => {
+            drop(stream); // nothing is sent, also if the network comes back
+            Err(no_answer())
+        }
+        Some(link) => tokio::select! {
+            biased;
+            result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, Some(link)) => result,
+            () = link.lost() => Err(no_answer()),
+        },
+        None => cloud(client, stt_settings, api_keys, stream, &audio, connected_at, None).await,
+    };
+    let failed = match result {
         Err(e) if !matches!(e, Error::NoSpeech) => e,
         result => return result,
     };
-    let Some(model) = offline else {
+    let (Some(model), Some(link)) = (offline, link) else {
         return Err(failed);
     };
     tracing::warn!("{}: {failed}; rozpoznaję na komputerze ({})", stt_settings.provider.label(), offline::LABEL);
+    // A refused key or missing credits say nothing about the network. An AI
+    // without an address (CLI) is out of reach when the speech provider is.
+    let ai_check = if matches!(failed, Error::Network(_) | Error::Timeout(_)) {
+        let (failure, grace) = (Instant::now(), if link.gone() { Duration::ZERO } else { AI_GRACE });
+        let probe = ai.or_else(|| link.trusted().then_some(link.probe));
+        probe.map(|probe| AiCheck { probe, failure, grace })
+    } else {
+        None
+    };
     match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
         Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
             text,
             streamed: false,
             offline: true,
-            unreachable: matches!(failed, Error::Network(_) | Error::Timeout(_)),
+            ai_check,
             fallback_reason: Some(failed.to_string()),
             audio_samples: audio.len(),
             connected_at,
@@ -173,9 +252,11 @@ async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, 
     let mut limit = limit;
     if has_offline {
         if let Some(connecting) = stream.connecting {
-            // A stream that failed drops the sender: its error is read below.
-            if tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await.is_err() {
-                return Err(Error::Timeout(OFFLINE_CONNECT_WAIT));
+            match tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await {
+                Ok(Ok(_)) => stream.connected.store(true, Ordering::Relaxed),
+                // A stream that failed dropped the sender: its error is read below.
+                Ok(Err(_)) => {}
+                Err(_) => return Err(Error::Timeout(OFFLINE_CONNECT_WAIT)),
             }
         }
         limit = limit.min(patience(samples));
@@ -188,7 +269,7 @@ async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, 
 }
 
 /// Finish the live stream or send the recording as a batch. With an offline
-/// model waiting (`has_offline`) a dead connection is given up sooner.
+/// model waiting (it has a `link`) a dead connection is given up sooner.
 async fn cloud(
     client: &Client,
     stt_settings: &SttSettings,
@@ -196,19 +277,19 @@ async fn cloud(
     stream: Option<LiveStream>,
     audio: &[i16],
     connected_at: Option<Instant>,
-    has_offline: bool,
+    link: Option<&Link>,
 ) -> Result<SttOutcome> {
     let mut fallback_reason = None;
     let mut key_index = 0;
     if let Some(stream) = stream {
         let limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
-        match finish_stream(stream, limit, audio.len(), has_offline).await {
+        match finish_stream(stream, limit, audio.len(), link.is_some()).await {
             Ok(text) if !text.trim().is_empty() => {
                 return Ok(SttOutcome {
                     text: text.trim().to_string(),
                     streamed: true,
                     offline: false,
-                    unreachable: false,
+                    ai_check: None,
                     fallback_reason: None,
                     audio_samples: audio.len(),
                     connected_at,
@@ -231,9 +312,17 @@ async fn cloud(
             fallback_reason.as_deref().unwrap_or("")
         );
     }
+    if let Some(link) = link {
+        if link.gone() {
+            return Err(no_answer());
+        }
+        // Only a link known to be alive gets the longer limit.
+        let alive = link.probe.answered().is_some_and(|at| at.elapsed() < ANSWER_OVERDUE);
+        link.uploading.store(alive, Ordering::Relaxed);
+    }
 
     // Only after a failed stream: a batch-only model may be slow and still fine.
-    let limit = (has_offline && fallback_reason.is_some()).then(|| patience(audio.len()));
+    let limit = (link.is_some() && fallback_reason.is_some()).then(|| patience(audio.len()));
     let (text, cost_usd) = loop {
         let request = transcribe_once(client, stt_settings, &api_keys[key_index], audio);
         let result = match limit {
@@ -252,7 +341,7 @@ async fn cloud(
         text,
         streamed: false,
         offline: false,
-        unreachable: false,
+        ai_check: None,
         fallback_reason,
         audio_samples: audio.len(),
         connected_at,
@@ -358,7 +447,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(answer_ms)).await;
             Ok("tekst".to_string())
         });
-        LiveStream { task: AbortOnDrop(task), connecting: Some(rx) }
+        LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected: Arc::default() }
     }
 
     #[tokio::test(start_paused = true)]
@@ -375,8 +464,14 @@ mod tests {
             drop(tx);
             Err(Error::from_status(401, "bad key"))
         });
-        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx) };
+        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected: Arc::default() };
+        let connected = refused.connected.clone();
         assert!(finish_stream(refused, full, second, true).await.unwrap_err().key_unusable());
+        assert!(!connected.load(Ordering::Relaxed));
+        let late = stream(2_800, 400);
+        let connected = late.connected.clone();
+        finish_stream(late, full, second, true).await.unwrap();
+        assert!(connected.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -387,7 +482,7 @@ mod tests {
             text: "x".into(),
             streamed: true,
             offline: false,
-            unreachable: false,
+            ai_check: None,
             fallback_reason: None,
             audio_samples: minute,
             connected_at: None,
