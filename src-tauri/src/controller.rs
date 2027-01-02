@@ -303,12 +303,12 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let state = app.state::<AppState>();
             let min_samples = settings.audio.min_duration_ms as usize * TARGET_RATE as usize / 1000;
             let offline_model = crate::offline::model(&settings.stt);
-            // Asked only for the offline case, while the user still speaks.
+            // For the offline case. Any mode with AI counts: the user can still switch to it.
             let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
             let ai_probe = ai_url
-                .filter(|_| offline_model.is_some() && settings.active_mode().post_process)
+                .filter(|_| offline_model.is_some() && settings.post_processes())
                 .map(|url| Probe::start(&state.http, url));
-            let stt = transcribe(&state.http, &settings.stt, &stt_keys, offline_model.as_ref(), rx, min_samples).await;
+            let stt = transcribe(&state.http, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, min_samples).await;
             // The indicator can switch the mode while recording, so the mode
             // is read once the recording is over.
             let mode = state.settings().active_mode().clone();
@@ -377,7 +377,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let mut text = transcript.clone();
             let mut warning = None;
             meta.outcome = "ok".into();
-            let with_ai = mode.post_process && !outcome.skips_llm(ai_probe.as_ref()).await;
+            let with_ai = mode.post_process && !outcome.skips_llm().await;
             if with_ai {
                 overlay::set_for(&app, overlay_id, OverlayState::Processing { stage: tr!("Cleaning up", "Porządkowanie") });
                 let llm = settings.llm.for_mode(&mode);

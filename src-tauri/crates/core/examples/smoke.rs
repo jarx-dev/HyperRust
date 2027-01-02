@@ -249,11 +249,12 @@ async fn main() {
             }
             Instant::now() // key release
         });
-        let ai_probe = settings.llm.http_target().filter(|_| offline_model.is_some()).map(|(url, _)| Probe::start(&client, url));
-        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), rx, TARGET_RATE as usize / 4);
+        let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
+        let ai_probe = ai_url.filter(|_| offline_model.is_some() && mode.post_process).map(|url| Probe::start(&client, url));
+        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, TARGET_RATE as usize / 4);
         let (stt_res, released) = tokio::join!(stt_fut, feeder);
         tl.released = Some(released.expect("feeder"));
-        let outcome = match stt_res {
+        let mut outcome = match stt_res {
             Ok(o) => o,
             Err(e) => {
                 println!("run {run}: błąd STT: {e}");
@@ -265,7 +266,7 @@ async fn main() {
         let mut final_text = outcome.text.clone();
         let mut outcome_label = "ok".to_string();
         let mut llm_cost_usd = None;
-        let with_ai = mode.post_process && !outcome.skips_llm(ai_probe.as_ref()).await;
+        let with_ai = mode.post_process && !outcome.skips_llm().await;
         if with_ai {
             match post_process(&client, &settings.llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
                 Ok(out) => {

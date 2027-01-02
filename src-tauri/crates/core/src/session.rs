@@ -17,15 +17,16 @@ use crate::modes::Mode;
 use crate::stt::offline::{self, OfflineModel};
 use crate::stt::{self, live, SttProviderKind, SttRequest};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SttOutcome {
     pub text: String,
     /// The transcript came from the streaming session (no batch fallback).
     pub streamed: bool,
     /// The provider failed and the offline model recognized the recording.
     pub offline: bool,
-    /// The provider could not be reached, so other services may not be either.
-    pub unreachable: bool,
+    /// Running check whether the AI is out of reach too; only after the speech
+    /// provider gave no answer. See [`Self::skips_llm`].
+    ai_gone: Option<AbortOnDrop<bool>>,
     /// Why streaming was abandoned for a batch request, or the cloud for the
     /// offline model.
     pub fallback_reason: Option<String>,
@@ -38,15 +39,12 @@ pub struct SttOutcome {
 }
 
 impl SttOutcome {
-    /// Whether to skip post-processing: the speech provider could not be
-    /// reached and neither can the AI endpoint. One on this computer or in the
-    /// local network still answers its `probe`; a CLI has none and needs internet.
-    pub async fn skips_llm(&self, probe: Option<&Probe>) -> bool {
-        self.unreachable
-            && match probe {
-                Some(p) => p.gone().await,
-                None => true,
-            }
+    /// Whether to skip post-processing, because the AI cannot be reached either.
+    pub async fn skips_llm(&mut self) -> bool {
+        match self.ai_gone.take() {
+            Some(mut check) => (&mut check.0).await.unwrap_or(false),
+            None => false,
+        }
     }
 }
 
@@ -60,6 +58,7 @@ const OFFLINE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 
 /// Aborts the streaming task when dropped, so a cancelled dictation (Escape,
 /// a too-short tap, a newer recording) also stops sending audio upstream.
+#[derive(Debug)]
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
@@ -84,12 +83,15 @@ struct LiveStream {
 ///
 /// When the provider fails altogether, `offline` recognizes the recording on
 /// this computer, less accurately. When the provider cannot be reached at all
-/// (no internet), that happens right after the key release.
+/// (no internet), that happens right after the key release. `ai` is the probe of
+/// the post-processing endpoint, if it has an address: one on this computer or
+/// in the local network works without internet too.
 pub async fn transcribe(
     client: &Client,
     stt_settings: &SttSettings,
     api_keys: &[String],
     offline: Option<&OfflineModel>,
+    ai: Option<Probe>,
     mut input: mpsc::UnboundedReceiver<Vec<i16>>,
     min_samples: usize,
 ) -> Result<SttOutcome> {
@@ -137,21 +139,30 @@ pub async fn transcribe(
     }
 
     let stream = live_task.map(|task| LiveStream { task, connecting });
-    let unreachable = async {
-        let gone = match &probe {
-            // The stream proves that the provider did answer.
-            Some(p) if connected_at.is_some() => p.gone_since().await,
-            Some(p) => p.gone().await,
-            None => false,
+    // Started now, so that waiting for the AI overlaps with the recognition.
+    let ai_gone = ai.map(|p| AbortOnDrop(tokio::spawn(async move { p.gone().await })));
+    // A connected stream outweighs a probe that never got an answer.
+    let probe_counts = |p: &&Probe| connected_at.is_none() || p.answered() == Some(true);
+    let judge = probe.as_ref().filter(probe_counts);
+    let no_answer = || Err(Error::Network(crate::tr!("no answer", "brak odpowiedzi")));
+    let result = if judge.is_some_and(|p| p.answered() == Some(false)) {
+        drop(stream);
+        no_answer() // nothing is sent
+    } else {
+        let unreachable = async {
+            let gone = match judge {
+                Some(p) => p.gone().await,
+                None => false,
+            };
+            if !gone {
+                std::future::pending::<()>().await;
+            }
         };
-        if !gone {
-            std::future::pending::<()>().await;
+        tokio::select! {
+            biased;
+            result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()) => result,
+            () = unreachable => no_answer(),
         }
-    };
-    let result = tokio::select! {
-        biased;
-        result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()) => result,
-        () = unreachable => Err(Error::Network(crate::tr!("no answer", "brak odpowiedzi"))),
     };
     let failed = match result {
         Err(e) if !matches!(e, Error::NoSpeech) => e,
@@ -161,12 +172,17 @@ pub async fn transcribe(
         return Err(failed);
     };
     tracing::warn!("{}: {failed}; rozpoznaję na komputerze ({})", stt_settings.provider.label(), offline::LABEL);
+    // A refused key or missing credits say nothing about the network. An AI
+    // without an address (CLI) is out of reach when the speech provider is.
+    let ai_gone = matches!(failed, Error::Network(_) | Error::Timeout(_))
+        .then(|| ai_gone.or_else(|| probe.map(|p| AbortOnDrop(tokio::spawn(async move { p.gone().await })))))
+        .flatten();
     match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
         Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
             text,
             streamed: false,
             offline: true,
-            unreachable: matches!(failed, Error::Network(_) | Error::Timeout(_)),
+            ai_gone,
             fallback_reason: Some(failed.to_string()),
             audio_samples: audio.len(),
             connected_at,
@@ -229,7 +245,7 @@ async fn cloud(
                     text: text.trim().to_string(),
                     streamed: true,
                     offline: false,
-                    unreachable: false,
+                    ai_gone: None,
                     fallback_reason: None,
                     audio_samples: audio.len(),
                     connected_at,
@@ -273,7 +289,7 @@ async fn cloud(
         text,
         streamed: false,
         offline: false,
-        unreachable: false,
+        ai_gone: None,
         fallback_reason,
         audio_samples: audio.len(),
         connected_at,
@@ -408,7 +424,7 @@ mod tests {
             text: "x".into(),
             streamed: true,
             offline: false,
-            unreachable: false,
+            ai_gone: None,
             fallback_reason: None,
             audio_samples: minute,
             connected_at: None,

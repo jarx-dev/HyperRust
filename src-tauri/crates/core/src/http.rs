@@ -1,6 +1,7 @@
 //! Shared HTTP client, connection warm-up and the check whether a service can
 //! be reached at all.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -46,6 +47,9 @@ pub async fn warm_up(client: &Client, url: &str) -> Result<Duration, String> {
 /// often fails only by its time limit, not with an error.
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 const PROBE_RETRY: Duration = Duration::from_secs(1);
+/// A healthy dictation is done before this, so it costs no second question.
+const RECHECK_DELAY: Duration = Duration::from_millis(500);
+const RECHECK_RETRY: Duration = Duration::from_millis(200);
 
 async fn answers(client: &Client, url: &str) -> bool {
     matches!(tokio::time::timeout(PROBE_LIMIT, warm_up(client, url)).await, Ok(Ok(_)))
@@ -57,22 +61,22 @@ async fn answers(client: &Client, url: &str) -> bool {
 pub struct Probe {
     client: Client,
     url: String,
-    /// The last answer; `None` until the first one.
-    state: watch::Receiver<Option<bool>>,
+    /// The last result; `None` until the first one.
+    state: Arc<watch::Sender<Option<bool>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Probe {
     /// Ask until the service answers once or the probe is dropped.
     pub fn start(client: &Client, url: &str) -> Self {
-        let (tx, state) = watch::channel(None);
+        let state = Arc::new(watch::Sender::new(None));
         let (client, url) = (client.clone(), url.to_string());
         let task = tokio::spawn({
-            let (client, url) = (client.clone(), url.clone());
+            let (client, url, state) = (client.clone(), url.clone(), state.clone());
             async move {
                 loop {
                     let ok = answers(&client, &url).await;
-                    let _ = tx.send(Some(ok));
+                    state.send_replace(Some(ok));
                     if ok {
                         return;
                     }
@@ -83,17 +87,36 @@ impl Probe {
         Self { client, url, state, task }
     }
 
-    /// Whether the service is out of reach now: at once when it did not answer
-    /// during the recording, otherwise after asking again.
-    pub async fn gone(&self) -> bool {
-        let mut state = self.state.clone();
-        let answered = state.wait_for(Option::is_some).await.is_ok_and(|s| *s == Some(true));
-        !answered || self.gone_since().await
+    /// The last result so far; `None` while the first question is open.
+    pub fn answered(&self) -> Option<bool> {
+        *self.state.borrow()
     }
 
-    /// Like [`Self::gone`] for a service known to have answered before.
-    pub async fn gone_since(&self) -> bool {
-        !answers(&self.client, &self.url).await
+    /// Whether the service is out of reach, known within [`PROBE_LIMIT`]: at
+    /// once when it did not answer during the recording. One that did is asked
+    /// again, and a single refused question does not count against it.
+    pub async fn gone(&self) -> bool {
+        match self.answered() {
+            Some(false) => true,
+            None => {
+                let mut state = self.state.subscribe();
+                let first = state.wait_for(Option::is_some).await.is_ok_and(|s| *s == Some(true));
+                !first
+            }
+            Some(true) => {
+                let again = async {
+                    tokio::time::sleep(RECHECK_DELAY).await;
+                    while !answers(&self.client, &self.url).await {
+                        tokio::time::sleep(RECHECK_RETRY).await;
+                    }
+                };
+                let gone = tokio::time::timeout(PROBE_LIMIT, again).await.is_err();
+                if gone {
+                    self.state.send_replace(Some(false));
+                }
+                gone
+            }
+        }
     }
 }
 
@@ -107,7 +130,7 @@ impl Drop for Probe {
 mod tests {
     use std::time::Instant;
 
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -118,18 +141,24 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            loop {
+            for connection in 0..100 {
                 let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0; 1024]).await;
+                if connection == 1 {
+                    continue; // one dropped connection is not a lost network
+                }
                 // Any status counts.
                 let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
             }
         });
         let probe = Probe::start(&client, &url);
         assert!(!probe.gone().await);
+        assert!(!probe.gone().await);
         // It answered during the recording and then the network went away.
         server.abort();
         let _ = server.await;
         assert!(probe.gone().await);
+        assert_eq!(probe.answered(), Some(false));
     }
 
     #[tokio::test]
