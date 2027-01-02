@@ -13,7 +13,7 @@ use crate::catalog;
 use crate::config::{LlmBackend, LlmSettings, SttSettings};
 use crate::dictionary::DictionaryEntry;
 use crate::error::{Error, Result};
-use crate::http::{Probe, PROBE_LIMIT};
+use crate::http::{Probe, ANSWER_OVERDUE, SILENCE};
 use crate::llm::{self, CliKind, LlmOutput};
 use crate::modes::Mode;
 use crate::stt::offline::{self, OfflineModel};
@@ -74,33 +74,46 @@ struct LiveStream {
     /// Still to come: the stream was not connected at the key release.
     connecting: Option<oneshot::Receiver<Instant>>,
     /// Set when it connects after all.
-    connected_late: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
 }
 
-/// A question whether a service is still there, running since the key release.
-struct Check {
-    probe: Arc<Probe>,
-    gone: AbortOnDrop<bool>,
+/// Whether the speech provider can still be reached after the key release.
+struct Link {
+    probe: Probe,
+    /// The stream connected at some point.
+    connected: Arc<AtomicBool>,
+    /// The whole recording is being sent by a link that was alive: if it is
+    /// slow, that holds up the probe's answers too.
+    uploading: AtomicBool,
+    samples: usize,
 }
 
-impl Check {
-    fn start(probe: Arc<Probe>, window: Duration) -> Self {
-        let p = probe.clone();
-        Self { probe, gone: AbortOnDrop(tokio::spawn(async move { p.gone(window).await })) }
+impl Link {
+    /// A connected stream outweighs a probe that never got an answer.
+    fn trusted(&self) -> bool {
+        self.probe.answered().is_some() || !self.connected.load(Ordering::Relaxed)
     }
 
-    /// Whether the service is out of reach now, known within [`PROBE_LIMIT`]:
-    /// an answer from before the failure is out of date, so it is asked again.
-    async fn gone_now(mut self) -> bool {
-        if self.gone.0.is_finished() {
-            return self.probe.gone(PROBE_LIMIT).await;
-        }
-        match tokio::time::timeout(PROBE_LIMIT, &mut self.gone.0).await {
-            Ok(gone) => gone.unwrap_or(false),
-            Err(_) => true,
+    fn gone(&self) -> bool {
+        let uploading = self.uploading.load(Ordering::Relaxed);
+        self.trusted() && self.probe.silent(if uploading { patience(self.samples) } else { SILENCE })
+    }
+
+    /// Ends when the provider is out of reach.
+    async fn lost(&self) {
+        while !self.gone() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 }
+
+fn no_answer() -> Error {
+    Error::Network(crate::tr!("no answer", "brak odpowiedzi"))
+}
+
+/// After a failure that the probes did not see coming (a slow upload, a short
+/// break), the AI gets this long to answer before it is skipped.
+const AI_GRACE: Duration = Duration::from_millis(1_500);
 
 /// Collect the recording from `input` (closed on key release) and transcribe
 /// it, streaming while the user speaks when the provider supports it and
@@ -127,7 +140,7 @@ pub async fn transcribe(
     let Some(first_key) = api_keys.first() else {
         return Err(Error::MissingKey(stt_settings.provider.label()));
     };
-    let probe = offline.map(|_| Arc::new(Probe::start(stt_settings.provider.base_url())));
+    let probe = offline.map(|_| Probe::start(stt_settings.provider.base_url()));
     let mut connected_rx: Option<oneshot::Receiver<Instant>> = None;
     let mut live_tx: Option<mpsc::UnboundedSender<Vec<i16>>> = None;
     let mut live_task = None;
@@ -167,51 +180,38 @@ pub async fn transcribe(
         return Err(Error::NoSpeech); // dropping `live_task` aborts the stream
     }
 
-    // A whole recording sent over a slow link can hold up the answers too.
-    let streaming = connected_at.is_some() && live_task.as_ref().is_some_and(|t| !t.0.is_finished());
-    let window = if streaming { PROBE_LIMIT } else { patience(audio.len()) };
-    let connected_late = Arc::new(AtomicBool::new(false));
-    let stream = live_task.map(|task| LiveStream { task, connecting, connected_late: connected_late.clone() });
-    // Started now, so that waiting for the AI overlaps with the recognition.
-    let ai_check = ai.map(|p| Check::start(Arc::new(p), PROBE_LIMIT));
-    // A connected stream outweighs a probe that never got an answer.
-    let answered = probe.as_ref().and_then(|p| p.answered());
-    let counts = connected_at.is_none() || answered == Some(true);
-    let mut stt_check = probe.clone().filter(|_| counts).map(|p| Check::start(p, window));
-    let no_answer = || Err(Error::Network(crate::tr!("no answer", "brak odpowiedzi")));
-    let result = if stt_check.is_some() && answered == Some(false) {
-        drop(stream);
-        no_answer() // nothing is sent
-    } else {
-        let unreachable = async {
-            let gone = match &mut stt_check {
-                Some(check) => (&mut check.gone.0).await.unwrap_or(false),
-                None => false,
-            };
-            if !gone || (answered.is_none() && connected_late.load(Ordering::Relaxed)) {
-                std::future::pending::<()>().await;
-            }
-        };
-        tokio::select! {
+    let connected = Arc::new(AtomicBool::new(connected_at.is_some()));
+    let stream = live_task.map(|task| LiveStream { task, connecting, connected: connected.clone() });
+    let link = probe.map(|probe| Link { probe, connected, uploading: AtomicBool::new(false), samples: audio.len() });
+    let result = match &link {
+        Some(link) if link.gone() => Err(no_answer()), // nothing is sent
+        Some(link) => tokio::select! {
             biased;
-            result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()) => result,
-            () = unreachable => no_answer(),
-        }
+            result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, Some(link)) => result,
+            () = link.lost() => Err(no_answer()),
+        },
+        None => cloud(client, stt_settings, api_keys, stream, &audio, connected_at, None).await,
     };
     let failed = match result {
         Err(e) if !matches!(e, Error::NoSpeech) => e,
         result => return result,
     };
-    let Some(model) = offline else {
+    let (Some(model), Some(link)) = (offline, link) else {
         return Err(failed);
     };
     tracing::warn!("{}: {failed}; rozpoznaję na komputerze ({})", stt_settings.provider.label(), offline::LABEL);
     // A refused key or missing credits say nothing about the network. An AI
     // without an address (CLI) is out of reach when the speech provider is.
-    let ai_gone = matches!(failed, Error::Network(_) | Error::Timeout(_))
-        .then(|| ai_check.or(stt_check).or_else(|| probe.map(|p| Check::start(p, PROBE_LIMIT))))
-        .flatten()
-        .map(|check| AbortOnDrop(tokio::spawn(check.gone_now())));
+    let ai_gone = matches!(failed, Error::Network(_) | Error::Timeout(_)).then(|| {
+        let (failure, grace) = (Instant::now(), if link.gone() { Duration::ZERO } else { AI_GRACE });
+        let probe = ai.or_else(|| link.trusted().then_some(link.probe));
+        AbortOnDrop(tokio::spawn(async move {
+            match probe {
+                Some(p) => p.gone_after(failure, grace).await,
+                None => false,
+            }
+        }))
+    });
     match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
         Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
             text,
@@ -245,11 +245,12 @@ async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, 
     let mut limit = limit;
     if has_offline {
         if let Some(connecting) = stream.connecting {
-            // A stream that failed drops the sender: its error is read below.
-            if tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await.is_err() {
-                return Err(Error::Timeout(OFFLINE_CONNECT_WAIT));
+            match tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await {
+                Ok(Ok(_)) => stream.connected.store(true, Ordering::Relaxed),
+                // A stream that failed dropped the sender: its error is read below.
+                Ok(Err(_)) => {}
+                Err(_) => return Err(Error::Timeout(OFFLINE_CONNECT_WAIT)),
             }
-            stream.connected_late.store(true, Ordering::Relaxed);
         }
         limit = limit.min(patience(samples));
     }
@@ -261,7 +262,7 @@ async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, 
 }
 
 /// Finish the live stream or send the recording as a batch. With an offline
-/// model waiting (`has_offline`) a dead connection is given up sooner.
+/// model waiting (it has a `link`) a dead connection is given up sooner.
 async fn cloud(
     client: &Client,
     stt_settings: &SttSettings,
@@ -269,13 +270,13 @@ async fn cloud(
     stream: Option<LiveStream>,
     audio: &[i16],
     connected_at: Option<Instant>,
-    has_offline: bool,
+    link: Option<&Link>,
 ) -> Result<SttOutcome> {
     let mut fallback_reason = None;
     let mut key_index = 0;
     if let Some(stream) = stream {
         let limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
-        match finish_stream(stream, limit, audio.len(), has_offline).await {
+        match finish_stream(stream, limit, audio.len(), link.is_some()).await {
             Ok(text) if !text.trim().is_empty() => {
                 return Ok(SttOutcome {
                     text: text.trim().to_string(),
@@ -304,9 +305,16 @@ async fn cloud(
             fallback_reason.as_deref().unwrap_or("")
         );
     }
+    if let Some(link) = link {
+        if link.gone() {
+            return Err(no_answer());
+        }
+        // With an answer already overdue, don't wait longer for it.
+        link.uploading.store(!link.probe.silent(ANSWER_OVERDUE), Ordering::Relaxed);
+    }
 
     // Only after a failed stream: a batch-only model may be slow and still fine.
-    let limit = (has_offline && fallback_reason.is_some()).then(|| patience(audio.len()));
+    let limit = (link.is_some() && fallback_reason.is_some()).then(|| patience(audio.len()));
     let (text, cost_usd) = loop {
         let request = transcribe_once(client, stt_settings, &api_keys[key_index], audio);
         let result = match limit {
@@ -431,7 +439,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(answer_ms)).await;
             Ok("tekst".to_string())
         });
-        LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected_late: Arc::default() }
+        LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected: Arc::default() }
     }
 
     #[tokio::test(start_paused = true)]
@@ -448,8 +456,14 @@ mod tests {
             drop(tx);
             Err(Error::from_status(401, "bad key"))
         });
-        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected_late: Arc::default() };
+        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected: Arc::default() };
+        let connected = refused.connected.clone();
         assert!(finish_stream(refused, full, second, true).await.unwrap_err().key_unusable());
+        assert!(!connected.load(Ordering::Relaxed));
+        let late = stream(2_800, 400);
+        let connected = late.connected.clone();
+        finish_stream(late, full, second, true).await.unwrap();
+        assert!(connected.load(Ordering::Relaxed));
     }
 
     #[test]

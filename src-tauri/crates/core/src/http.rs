@@ -1,11 +1,10 @@
 //! Shared HTTP client, connection warm-up and the check whether a service can
 //! be reached at all.
 
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
-use tokio::sync::watch;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -42,93 +41,96 @@ pub async fn warm_up(client: &Client, url: &str) -> Result<Duration, String> {
     Ok(start.elapsed())
 }
 
-/// A service that does not answer a HEAD in this time counts as unreachable;
-/// a new connection normally takes 0.1–0.5 s. Without internet a request
-/// often fails only by its time limit, not with an error.
-pub const PROBE_LIMIT: Duration = Duration::from_secs(2);
-const PROBE_RETRY: Duration = Duration::from_secs(1);
-/// A healthy stream delivers its text before the first repeated question.
-const ASK_AGAIN_EVERY: Duration = Duration::from_millis(500);
+/// A service asked every [`ASK_EVERY`] that has not answered for this long is
+/// out of reach. One lost question is within the limit; an answer normally
+/// takes 0.1–0.5 s. Without internet a request often fails only by its time
+/// limit, not with an error.
+pub const SILENCE: Duration = Duration::from_millis(2_500);
+const ASK_EVERY: Duration = Duration::from_secs(1);
+/// Longer than the usual gap between two answers.
+pub const ANSWER_OVERDUE: Duration = Duration::from_millis(1_500);
 
 /// Separate from the client of the real requests: a question must not queue
-/// behind an upload in the same HTTP/2 connection, and a redirect is already
-/// an answer (a local endpoint may point to a login page on the internet).
+/// behind an upload in one HTTP/2 connection. With HTTP/1 a question without
+/// an answer keeps its dead connection to itself and the next opens another.
+/// A redirect is an answer (a local endpoint may point to a login page on the
+/// internet).
 static PROBE_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     install_crypto_provider();
-    let client = Client::builder().redirect(reqwest::redirect::Policy::none()).build();
+    let client = Client::builder().http1_only().redirect(reqwest::redirect::Policy::none()).build();
     client.expect("HTTP client; the one for requests is built the same way at startup")
 });
 
-/// Finds out while the user still speaks whether a service can be reached, so
-/// that without internet nothing waits for it after the key release.
+/// Keeps asking a service during a dictation, so that at any moment it is
+/// known when it last answered and nothing has to wait to find out.
 #[derive(Debug)]
 pub struct Probe {
-    url: String,
-    /// The last result; `None` until the first one.
-    state: Arc<watch::Sender<Option<bool>>>,
+    started: Instant,
+    heard: Arc<Mutex<Heard>>,
     task: tokio::task::JoinHandle<()>,
 }
 
+#[derive(Debug, Default)]
+struct Heard {
+    last: Option<Instant>,
+    /// A question failed with an error.
+    refused: bool,
+}
+
 impl Probe {
-    /// Ask until the service answers once or the probe is dropped.
+    /// Ask until the probe is dropped.
     pub fn start(url: &str) -> Self {
-        let state = Arc::new(watch::Sender::new(None));
+        let heard = Arc::new(Mutex::new(Heard::default()));
         let task = tokio::spawn({
-            let (url, state) = (url.to_string(), state.clone());
+            let (url, heard) = (url.to_string(), heard.clone());
             async move {
+                let mut questions = tokio::task::JoinSet::new();
+                let mut tick = tokio::time::interval(ASK_EVERY);
                 loop {
-                    let answer = tokio::time::timeout(PROBE_LIMIT, warm_up(&PROBE_CLIENT, &url)).await;
-                    let ok = matches!(answer, Ok(Ok(_)));
-                    state.send_replace(Some(ok));
-                    if ok {
-                        return;
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            let url = url.clone();
+                            questions.spawn(async move { warm_up(&PROBE_CLIENT, &url).await });
+                        }
+                        Some(Ok(answer)) = questions.join_next() => {
+                            let mut heard = heard.lock().expect("probe");
+                            match answer {
+                                Ok(_) => heard.last = Some(Instant::now()),
+                                Err(_) => heard.refused = true,
+                            }
+                        }
                     }
-                    tokio::time::sleep(PROBE_RETRY).await;
                 }
             }
         });
-        Self { url: url.to_string(), state, task }
+        Self { started: Instant::now(), heard, task }
     }
 
-    /// The last result so far; `None` while the first question is open.
-    pub fn answered(&self) -> Option<bool> {
-        *self.state.borrow()
+    /// When the service last answered.
+    pub fn answered(&self) -> Option<Instant> {
+        self.heard.lock().expect("probe").last
     }
 
-    /// Whether the service is out of reach: known at once when it did not
-    /// answer during the recording. One that did is asked again and counts as
-    /// gone only after `window` without any answer.
-    pub async fn gone(&self, window: Duration) -> bool {
-        match self.answered() {
-            Some(false) => true,
-            None => {
-                let mut state = self.state.subscribe();
-                let first = state.wait_for(Option::is_some).await.is_ok_and(|s| *s == Some(true));
-                !first
-            }
-            Some(true) => {
-                let gone = tokio::time::timeout(window, self.ask_again()).await.is_err();
-                if gone {
-                    self.state.send_replace(Some(false));
-                }
-                gone
-            }
+    /// No answer for `window`, or only errors from the start.
+    pub fn silent(&self, window: Duration) -> bool {
+        let heard = self.heard.lock().expect("probe");
+        match heard.last {
+            Some(at) => at.elapsed() >= window,
+            None => heard.refused || self.started.elapsed() >= window,
         }
     }
 
-    /// Ends with the first answer. A question that hangs or fails does not
-    /// hold up the next one, nor is it cut off by it.
-    async fn ask_again(&self) {
-        let mut questions = tokio::task::JoinSet::new();
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + ASK_AGAIN_EVERY, ASK_AGAIN_EVERY);
+    /// Whether the service is out of reach after `failure` of another one:
+    /// waits for a newer answer, at least `grace` and until [`SILENCE`].
+    pub async fn gone_after(&self, failure: Instant, grace: Duration) -> bool {
         loop {
-            tokio::select! {
-                _ = tick.tick() => {
-                    let url = self.url.clone();
-                    questions.spawn(async move { warm_up(&PROBE_CLIENT, &url).await });
-                }
-                Some(Ok(Ok(_))) = questions.join_next() => return,
+            if self.answered().is_some_and(|at| at > failure) {
+                return false;
             }
+            if failure.elapsed() >= grace && self.silent(SILENCE) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 }
@@ -141,15 +143,13 @@ impl Drop for Probe {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
 
     #[tokio::test]
-    async fn a_probe_knows_who_answers() {
+    async fn a_probe_knows_when_a_service_last_answered() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -166,23 +166,26 @@ mod tests {
             }
         });
         let probe = Probe::start(&url);
-        assert!(!probe.gone(PROBE_LIMIT).await);
-        assert!(!probe.gone(PROBE_LIMIT).await);
-        // It answered during the recording and then the network went away.
+        for _ in 0..22 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!probe.silent(SILENCE));
+        }
+        assert!(!probe.gone_after(Instant::now(), Duration::ZERO).await);
+        // The network goes away: known without asking anything more.
         server.abort();
         let _ = server.await;
-        assert!(probe.gone(PROBE_LIMIT).await);
-        assert_eq!(probe.answered(), Some(false));
+        assert!(probe.gone_after(Instant::now(), Duration::ZERO).await);
+        assert!(probe.answered().unwrap().elapsed() >= SILENCE);
     }
 
     #[tokio::test]
-    async fn silence_during_the_recording_costs_nothing_after_it() {
+    async fn a_service_silent_from_the_start_is_out_of_reach() {
         // Accepts connections (the system's backlog) and never answers.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let probe = Probe::start(&format!("http://{}", listener.local_addr().unwrap()));
-        tokio::time::sleep(PROBE_LIMIT + Duration::from_millis(200)).await;
-        let released = Instant::now();
-        assert!(probe.gone(PROBE_LIMIT).await);
-        assert!(released.elapsed() < Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(!probe.silent(SILENCE));
+        tokio::time::sleep(Duration::from_millis(1_400)).await;
+        assert!(probe.silent(SILENCE));
     }
 }

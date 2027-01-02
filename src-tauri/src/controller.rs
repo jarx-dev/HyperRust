@@ -409,7 +409,9 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                         warning = Some(tr!("Post-processing: {e} — {raw}", "Post-processing: {e} — {raw}"));
                     }
                 }
-                tl.llm_done = Some(Instant::now());
+            }
+            if mode.post_process {
+                tl.llm_done = Some(Instant::now()); // also the wait that ended in skipping the AI
             }
             // Also covers modes without AI and a raw transcript after a failed post-processing.
             text = hyperrust_core::dictionary::apply(&text, &settings.stt.dictionary);
