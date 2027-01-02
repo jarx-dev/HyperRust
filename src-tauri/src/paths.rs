@@ -36,6 +36,11 @@ pub fn recordings_dir() -> PathBuf {
     base("LOCALAPPDATA", "AppData/Local").join(APP_DIR).join("Recordings")
 }
 
+/// The offline speech model (see `hyperrust_core::stt::offline`).
+pub fn offline_model_dir() -> PathBuf {
+    logs_dir().with_file_name("offline-model")
+}
+
 pub fn timings_file() -> PathBuf {
     logs_dir().join("timings.jsonl")
 }

@@ -68,6 +68,11 @@ hook klawiatury (WH_KEYBOARD_LL) → mikrofon (WASAPI, 16 kHz mono, 300 ms sprze
 - Odporność: gdy streaming zawiedzie, to samo nagranie idzie wsadowo; gdy zawiedzie LLM, wkleja
   się surowa transkrypcja. Drugie konto ElevenLabs przejmuje dyktowanie, gdy na pierwszym
   skończą się kredyty.
+- Rezerwa offline: gdy dostawca zawiedzie albo nie ma internetu, nagranie rozpoznaje na procesorze
+  lokalny model ([TinyASR](https://github.com/dkaraush/tinyasr) Telegrama, 75 języków). Gorzej radzi
+  sobie z nazwami i terminami technicznymi, więc wchodzi tylko wtedy, gdy chmura nie może. Aplikacja
+  pobiera go raz (ok. 35 MB), powiadamia o nowszym modelu i aktualizuje go jednym kliknięciem na
+  stronie „Rozpoznawanie mowy”.
 
 <p align="center"><img src="docs/screenshots/overlay.png" width="420" alt="Wskaźnik nagrywania z falą dźwięku i nazwą trybu"></p>
 
@@ -215,6 +220,9 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   opisany niżej.
 - Po starcie, a potem raz na dobę aplikacja pobiera publiczną listę modeli OpenRouter, bez klucza
   i bez Twoich danych, żeby sprawdzić, czy jest nowszy model rozpoznawania mowy.
+- Przy włączonej „Rezerwie offline” (domyślnie) pobiera też model offline z Hugging Face, a po starcie
+  i potem raz na dobę pyta tam o nowszy. Nagranie nie jest do tego nigdzie wysyłane; transkrypcja nadal
+  idzie do wykonawcy post-processingu, jeśli tryb używa AI.
 - Ustawienia: `%APPDATA%\HyperRust\settings.json`. Historię wyłączysz na stronie „Ogólne”.
 
 ## Raporty o awariach

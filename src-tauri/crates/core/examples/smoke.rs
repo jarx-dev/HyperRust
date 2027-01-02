@@ -8,8 +8,10 @@
 //! ELEVENLABS_API_KEY=… CLIPROXY_API_KEY=… cargo run -p hyperrust-core --example smoke -- \
 //!     --wav nagranie.wav --provider elevenlabs [--batch] [--no-llm] [--fast] [--runs 3] \
 //!     [--llm-backend endpoint|openrouter|claude|codex] [--llm-model M] [--llm-base URL] \
-//!     [--record-frames frames.jsonl]
+//!     [--record-frames frames.jsonl] [--offline DIR]
 //! ```
+//! `--offline` keeps the offline model in DIR (downloaded when missing) and
+//! falls back to it like the app; a wrong key makes the provider fail.
 //! `--record-frames` runs only the streaming session and saves every frame the
 //! provider sent (one per line), which is how the realtime test fixtures are made.
 //! Keys come from environment variables only (see `SecretKey::env_var`);
@@ -24,7 +26,7 @@ use hyperrust_core::http::build_client;
 use hyperrust_core::modes::RAW_MODE_ID;
 use hyperrust_core::session::{llm_label, post_process, stt_cost, transcribe};
 use hyperrust_core::stt::live::{self, LiveEvent, LiveOptions, LiveProtocol, WsOut};
-use hyperrust_core::stt::{self as stt_mod, SttProviderKind};
+use hyperrust_core::stt::{self as stt_mod, offline, SttProviderKind};
 use hyperrust_core::timing::{Timeline, TimingMeta};
 use tokio::sync::mpsc;
 
@@ -40,6 +42,7 @@ struct Args {
     llm_base: Option<String>,
     stt_model: Option<String>,
     record_frames: Option<String>,
+    offline: Option<String>,
 }
 
 /// Wraps a live protocol and appends every received frame to a file.
@@ -93,6 +96,7 @@ fn parse_args() -> Args {
         llm_base: None,
         stt_model: None,
         record_frames: None,
+        offline: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -108,6 +112,7 @@ fn parse_args() -> Args {
             "--runs" => a.runs = it.next().and_then(|n| n.parse().ok()).expect("--runs N"),
             "--stt-model" => a.stt_model = it.next(),
             "--record-frames" => a.record_frames = it.next(),
+            "--offline" => a.offline = it.next(),
             "--llm-model" => a.llm_model = it.next(),
             "--llm-base" => a.llm_base = it.next(),
             "--llm-backend" => {
@@ -200,6 +205,31 @@ async fn main() {
         return;
     }
 
+    let offline_model = match &args.offline {
+        None => None,
+        Some(dir) => {
+            let (dir, language) = (std::path::Path::new(dir), settings.stt.language().expect("język"));
+            let mut current = offline::installed(dir);
+            if let Some(i) = &current {
+                if let Err(e) = i.check(dir).await {
+                    println!("model w katalogu nie wczytuje się, pobieram od nowa: {e}");
+                    current = None;
+                }
+            }
+            Some(match current.as_ref().and_then(|i| i.model(dir, language)) {
+                Some(m) => m,
+                None => {
+                    let https = hyperrust_core::update::client().expect("klient HTTP");
+                    let offer = offline::latest(&https, language).await.expect("katalog TinyASR");
+                    let release = offer.release.expect("model dla języka");
+                    let installed = offline::install(&https, dir, &release, current.as_ref(), || offline::Gate::Go);
+                    let installed = installed.await.expect("instalacja modelu");
+                    installed.model(dir, language).expect("model dla języka")
+                }
+            })
+        }
+    };
+
     for run in 1..=args.runs {
         let mut tl = Timeline::start();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -219,7 +249,7 @@ async fn main() {
             }
             Instant::now() // key release
         });
-        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, rx, TARGET_RATE as usize / 4);
+        let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), rx, TARGET_RATE as usize / 4);
         let (stt_res, released) = tokio::join!(stt_fut, feeder);
         tl.released = Some(released.expect("feeder"));
         let outcome = match stt_res {
@@ -235,12 +265,18 @@ async fn main() {
         let mut outcome_label = "ok".to_string();
         let mut llm_cost_usd = None;
         if mode.post_process {
-            match post_process(&client, &settings.llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
+            let mut llm = settings.llm.clone();
+            outcome.limit_llm(&mut llm);
+            match post_process(&client, &llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
                 Ok(out) => {
                     tl.llm_first_token = out.first_token;
                     tl.llm_done = Some(Instant::now());
                     llm_cost_usd = out.cost_usd;
-                    final_text = out.text;
+                    if out.text.trim().is_empty() {
+                        outcome_label = "llm_empty_raw".into();
+                    } else {
+                        final_text = out.text;
+                    }
                 }
                 Err(e) => {
                     tl.llm_done = Some(Instant::now());
@@ -253,7 +289,7 @@ async fn main() {
         let stt_cost = stt_cost(&settings.stt, &outcome);
         let report = tl.report(TimingMeta {
             mode: mode.id.clone(),
-            stt: args.provider.label().into(),
+            stt: if outcome.offline { offline::LABEL } else { args.provider.label() }.into(),
             streamed: outcome.streamed,
             llm: if mode.post_process { llm_label(&settings.llm) } else { String::new() },
             chars: final_text.chars().count(),
@@ -264,7 +300,7 @@ async fn main() {
         });
         println!("run {run}: {report}");
         if let Some(r) = &outcome.fallback_reason {
-            println!("run {run}: fallback do trybu wsadowego: {r}");
+            println!("run {run}: fallback ({}): {r}", if outcome.offline { "offline" } else { "wsadowo" });
         }
         if outcome.key_index > 0 {
             println!("run {run}: użyto klucza nr {}", outcome.key_index + 1);

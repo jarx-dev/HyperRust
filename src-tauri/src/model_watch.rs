@@ -48,6 +48,8 @@ pub struct ModelNotice {
 struct Seen {
     notified: BTreeMap<String, u64>,
     dismissed: BTreeMap<String, u64>,
+    /// The offline model last announced (`Release::id`).
+    offline: String,
 }
 
 fn covers(seen: &BTreeMap<String, u64>, notice: &ModelNotice) -> bool {
@@ -180,6 +182,21 @@ fn notify(app: &AppHandle, n: ModelNotice) {
     });
 }
 
+/// One notification per newer offline model (`id`); the button is on the
+/// speech recognition page, which a click opens.
+pub fn announce_offline_model(app: &AppHandle, id: String) {
+    if seen().lock().expect("model news").offline == id {
+        return;
+    }
+    tracing::info!("nowszy model offline");
+    let title = hyperrust_core::tr!("Newer offline speech model", "Nowszy model rozpoznawania offline");
+    let body = hyperrust_core::tr!("Click to update it in the settings.", "Kliknij, aby zaktualizować go w ustawieniach.");
+    match toast::show(app, &title, &body) {
+        Ok(()) => update_seen(|s| s.offline = id),
+        Err(e) => tracing::warn!("powiadomienie Windows: {e}"),
+    }
+}
+
 /// Text for a toast's XML: the model name comes from the network.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn xml_text(s: &str) -> String {
@@ -200,7 +217,7 @@ mod toast {
 
     const APP_ID: &str = "pl.jarx.hyperrust";
     /// Held so the click handler lives as long as the notification may be clicked.
-    static SHOWN: Mutex<Option<ToastNotification>> = Mutex::new(None);
+    static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
     /// Windows shows notifications only of apps it knows by an id. A portable
     /// EXE has no Start menu shortcut to carry one, so the id is registered in HKCU.
@@ -237,7 +254,7 @@ mod toast {
                 Ok(())
             }))?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)?;
-            *SHOWN.lock().expect("toast") = Some(toast);
+            SHOWN.lock().expect("toast").push(toast);
             Ok(())
         };
         show().map_err(|e| e.to_string())

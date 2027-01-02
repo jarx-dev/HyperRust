@@ -62,6 +62,11 @@ keyboard hook (WH_KEYBOARD_LL) → microphone (WASAPI, 16 kHz mono, 300 ms from 
 - Resilience: if streaming fails, the same recording is sent as a batch; if the LLM fails, the raw
   transcript is pasted. A second ElevenLabs account takes over dictation when the first one runs
   out of credits.
+- Offline backup: when the provider fails or there is no internet, a local model
+  ([TinyASR](https://github.com/dkaraush/tinyasr) by Telegram, 75 languages) recognizes the
+  recording on your CPU. It is less accurate with names and technical terms, so it only steps in when
+  the cloud cannot. The app downloads it once (about 35 MB), tells you when there is a newer model and
+  updates it with one click on the "Speech recognition" page.
 
 <p align="center"><img src="docs/screenshots/en/overlay.png" width="420" alt="Recording indicator with a sound wave and the mode name"></p>
 
@@ -210,6 +215,9 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   text. After a crash the app also sends the report described below.
 - After start-up and then once a day the app downloads OpenRouter's public model list, without a key
   or any data of yours, to check for a newer speech recognition model.
+- With "Offline backup" on (the default), it also downloads the offline model from Hugging Face and
+  asks there after start-up and then once a day for a newer one. Recordings recognized offline are
+  not sent for that; the transcript still goes to your post-processing backend when the mode uses AI.
 - Settings: `%APPDATA%\HyperRust\settings.json`. You can turn history off on the "General"
   page.
 

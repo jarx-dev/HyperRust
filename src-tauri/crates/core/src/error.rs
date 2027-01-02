@@ -37,6 +37,8 @@ impl std::fmt::Display for Error {
             ),
             Error::Http { status, message } => tr!("HTTP error {status}: {message}", "błąd HTTP {status}: {message}"),
             Error::Network(e) => tr!("network error: {e}", "błąd sieci: {e}"),
+            // The HTTP client does not say which of its limits it was.
+            Error::Timeout(Duration::ZERO) => tr!("timed out", "przekroczono czas oczekiwania"),
             Error::Timeout(d) => tr!("timed out ({d:?})", "przekroczono czas oczekiwania ({d:?})"),
             Error::InvalidResponse(e) => tr!("invalid provider response: {e}", "nieprawidłowa odpowiedź dostawcy: {e}"),
             Error::Provider(e) => tr!("the provider reported an error: {e}", "dostawca zgłosił błąd: {e}"),

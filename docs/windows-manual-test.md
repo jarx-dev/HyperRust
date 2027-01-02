@@ -112,6 +112,14 @@ Tych elementów nie da się sprawdzić z Linuksa (CI i test dymny pokrywają tyl
 - [ ] Po dyktowaniu w `%LOCALAPPDATA%\HyperRust\logs\history.jsonl` jest wpis z surową transkrypcją (`transcript`) i wklejonym tekstem (`output`), a przy ustawionym serwerze historii ten sam wpis jest na serwerze w `~/hyperrust-history/<nazwa komputera>.jsonl` po ok. 3 s bez dyktowania (przy kilku dyktowaniach pod rząd wszystkie dochodzą razem po ostatnim). Przy wyłączonym Tailscale dyktowanie działa normalnie, a brakujące wpisy dochodzą na serwer razem z następnym dyktowaniem. W wydaniu z GitHuba pole „Serwer historii” jest puste i nic nie jest wysyłane.
 - [ ] Strona „Historia” pokazuje te same dyktowania od najnowszych, pogrupowane na „Dzisiaj”, „Wczoraj” i daty, z nazwą trybu i czasem do wklejenia. Wpis z błędem AI ma czerwoną plakietkę. Wyszukiwarka filtruje po wklejonym tekście i transkrypcji. „Kopiuj” wkłada wklejony tekst do schowka (Ctrl+V w Notatniku), „Kopiuj transkrypcję” surowy tekst. Po nowym dyktowaniu i ponownym wejściu na stronę wpis jest na górze. Przy wyłączonym „Zapisuj historię dyktowań” strona mówi, że zapis jest wyłączony.
 
+## Rezerwa offline
+
+- [ ] Po pierwszym starcie tej wersji, ok. 20 s bez dyktowania, strona „Rozpoznawanie mowy” pokazuje przy „Rezerwie offline” „Pobieranie modelu…”, potem „Model jest gotowy.”. W `%LOCALAPPDATA%\HyperRust\offline-model` są dwa pliki `tinyasr-….bin` i `tinyasr.json`.
+- [ ] Wyłącz sieć i podyktuj zdanie: tekst wkleja się po ok. 1–3 s, a wskaźnik pokazuje „Wklejono · offline” (w trybie z AI: „AI niedostępne — wklejono transkrypcję offline”). W historii i `timings.jsonl` jest `TinyASR`, koszt 0. Po włączeniu sieci następne dyktowanie idzie znów do dostawcy.
+- [ ] Nowszy model: zamknij aplikację, w `tinyasr.json` zmień wartość `vad` i tak samo nazwę tego pliku `.bin` (np. inna ostatnia cyfra), uruchom ponownie. Po ok. 20 s jest powiadomienie Windows „Nowszy model rozpoznawania offline”, a na stronie przycisk „Aktualizuj model”. Kliknięcie pobiera plik i przycisk znika. Po ponownym uruchomieniu powiadomienia nie ma, a zmieniony plik jest usunięty.
+- [ ] Uszkodzony model: zamknij aplikację, zastąp większy plik `.bin` pustym o tej samej nazwie, uruchom ponownie. Strona od razu nie pokazuje gotowego modelu, po ok. 20 s jest „Pobieranie modelu…”, potem „Model jest gotowy.”.
+- [ ] Puste pole języka → „Wpisz język powyżej…”; wyłączony przełącznik → brak stanu, a bez sieci dyktowanie kończy się błędem jak dawniej.
+
 ## Autoaktualizacja
 
 - [ ] Wydanie z GitHuba: po opublikowaniu nowszego wydania (workflow „Wydanie”) aplikacja pobiera je przez przekierowania GitHuba i restartuje się; build z `pnpm tauri build` bez `HYPERRUST_BUILD` pokazuje w „Ogólne”, że nie aktualizuje się sam.
