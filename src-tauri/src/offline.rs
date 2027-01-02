@@ -201,7 +201,9 @@ pub async fn run(app: AppHandle) {
     };
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
     loop {
-        if UNCHECKED.swap(false, Ordering::SeqCst) {
+        // One that did not load may have been locked for a moment: try it
+        // again before downloading another.
+        if UNCHECKED.swap(false, Ordering::SeqCst) || shared().installed.is_none() {
             check_installed(&app, &dir).await;
         }
         refresh(&app, &client, &dir).await;
@@ -211,8 +213,8 @@ pub async fn run(app: AppHandle) {
     }
 }
 
-/// Offer the model on disk to dictations once it loads. One that does not is
-/// forgotten, so that [`refresh`] downloads it again.
+/// Offer the model on disk to dictations once it loads. Without one that does,
+/// [`refresh`] downloads it again.
 async fn check_installed(app: &AppHandle, dir: &Path) {
     let Some(installed) = offline::installed(dir) else {
         return;
@@ -221,8 +223,7 @@ async fn check_installed(app: &AppHandle, dir: &Path) {
     shared().installed = match result {
         Ok(()) => Some(installed),
         Err(e) => {
-            tracing::warn!("model offline uszkodzony: {e}");
-            offline::discard(dir);
+            tracing::warn!("model offline nie wczytuje się: {e}");
             None
         }
     };
@@ -303,7 +304,8 @@ async fn search(app: &AppHandle, client: &Client, dir: &Path, language: &str, in
             (_, false) => Gate::Wait,
             _ => Gate::Go,
         };
-        return match offline::install(client, dir, &release, gate).await {
+        let current = shared().installed.clone();
+        return match offline::install(client, dir, &release, current.as_ref(), gate).await {
             Ok(installed) => {
                 shared().installed = Some(installed);
                 tracing::info!("model offline gotowy ({language})");

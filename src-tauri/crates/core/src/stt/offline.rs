@@ -128,7 +128,7 @@ fn variant<'a>(languages: &'a [String], wanted: &str) -> Option<&'a str> {
 /// the highest version this library reads, then the one with more variants of the language.
 fn best<'a>(entries: &'a [Entry], language: &str, library: u32) -> Option<&'a Entry> {
     let wanted = base(language);
-    let variants = |e: &Entry| e.languages.iter().filter(|c| *c == language || base(c) == wanted).count();
+    let variants = |e: &Entry| e.languages.iter().filter(|c| base(c) == wanted).count();
     let mut best: Option<&Entry> = None;
     for e in entries.iter().filter(|e| e.version <= library && variants(e) > 0) {
         if best.is_none_or(|b| (e.version, variants(e)) > (b.version, variants(b))) {
@@ -156,17 +156,16 @@ fn resolve(repo: &Repo, entries: &[Entry], language: &str, library: u32) -> Resu
     let Some(newest) = best(entries, language, u32::MAX) else {
         return Ok(Offer::default());
     };
-    let mut vads: Vec<&Entry> = entries.iter().filter(|e| e.languages.iter().any(|l| l == VAD)).collect();
-    if vads.is_empty() {
+    let vads = || entries.iter().filter(|e| e.languages.iter().any(|l| l == VAD));
+    let Some(newest_vad) = vads().map(|e| e.version).max() else {
         return Err(Error::InvalidResponse(format!("TinyASR: {VAD}")));
-    }
-    vads.retain(|e| e.version <= library);
-    let vad = vads.into_iter().max_by_key(|e| e.version);
+    };
+    let vad = vads().filter(|e| e.version <= library).max_by_key(|e| e.version);
     let Some((asr, vad)) = best(entries, language, library).zip(vad) else {
         return Ok(Offer { release: None, needs_newer_app: true });
     };
     let release = Release { language: language.to_string(), asr: remote_file(repo, asr)?, vad: remote_file(repo, vad)? };
-    Ok(Offer { release: Some(release), needs_newer_app: newest.version > asr.version })
+    Ok(Offer { release: Some(release), needs_newer_app: newest.version > asr.version || newest_vad > vad.version })
 }
 
 /// Whether a download may go on.
@@ -240,12 +239,6 @@ pub fn installed(dir: &Path) -> Option<Installed> {
     i.has_files(dir).then_some(i)
 }
 
-/// Forget an installed model that no longer loads; [`install`] then downloads
-/// its files again.
-pub fn discard(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(MANIFEST));
-}
-
 impl Installed {
     fn has_files(&self, dir: &Path) -> bool {
         file(dir, &self.asr).is_file() && file(dir, &self.vad).is_file()
@@ -280,11 +273,20 @@ impl Installed {
 /// installed model. The previous one works until then, and its files stay
 /// until [`cleanup`]: a dictation may have chosen it and open them only when
 /// the cloud fails.
-pub async fn install(client: &Client, dir: &Path, release: &Release, gate: impl Fn() -> Gate) -> Result<Installed> {
+///
+/// `current` is the installed model if it loads: its files are not downloaded
+/// again. Without it even files already on disk are replaced.
+pub async fn install(
+    client: &Client,
+    dir: &Path,
+    release: &Release,
+    current: Option<&Installed>,
+    gate: impl Fn() -> Gate,
+) -> Result<Installed> {
     let io = |e: std::io::Error| Error::Other(format!("{}: {e}", dir.display()));
     std::fs::create_dir_all(dir).map_err(io)?;
-    let current = installed(dir);
-    let in_use = |f: &RemoteFile| current.as_ref().is_some_and(|i| i.asr == f.sha256 || i.vad == f.sha256);
+    let current = current.filter(|i| i.has_files(dir));
+    let in_use = |f: &RemoteFile| current.is_some_and(|i| i.asr == f.sha256 || i.vad == f.sha256);
     let mut added = Vec::new();
     for f in [&release.vad, &release.asr] {
         if in_use(f) {
@@ -438,6 +440,10 @@ mod tests {
         assert_eq!(url("pl", 9), (None, true));
         let pl = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();
         assert_eq!(pl.asr.url, format!("{REPO_URL}/resolve/abc123/pl.gz"));
+        // A detector this library is too old for counts too.
+        let (repo, mut entries) = catalog();
+        entries.push(entry(&[VAD], "vad2.gz", 12));
+        assert!(resolve(&repo, &entries, "en", 11).unwrap().needs_newer_app);
     }
 
     #[tokio::test]

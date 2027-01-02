@@ -216,8 +216,8 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
 - After start-up and then once a day the app downloads OpenRouter's public model list, without a key
   or any data of yours, to check for a newer speech recognition model.
 - With "Offline backup" on (the default), it also downloads the offline model from Hugging Face and
-  asks there once a day for a newer one. Recordings recognized offline are not sent for that; the
-  transcript still goes to your post-processing backend when the mode uses AI.
+  asks there after start-up and then once a day for a newer one. Recordings recognized offline are
+  not sent for that; the transcript still goes to your post-processing backend when the mode uses AI.
 - Settings: `%APPDATA%\HyperRust\settings.json`. You can turn history off on the "General"
   page.
 

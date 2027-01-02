@@ -94,7 +94,8 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     } else if previous.screen_hotkey != settings.screen_hotkey {
         let _ = state.ctl.send(CtlMsg::ReconfigureScreen);
     }
-    if previous.stt != settings.stt {
+    // An open page words the model's error details in the new language too.
+    if previous.stt != settings.stt || previous.ui_language != settings.ui_language {
         crate::offline::settings_changed(&app);
     }
     // A fresh check words error details in the new language too.

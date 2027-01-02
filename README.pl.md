@@ -220,9 +220,9 @@ ffmpeg.exe -hide_banner -encoders | Select-String '\s(libx264|aac)\s'
   opisany niżej.
 - Po starcie, a potem raz na dobę aplikacja pobiera publiczną listę modeli OpenRouter, bez klucza
   i bez Twoich danych, żeby sprawdzić, czy jest nowszy model rozpoznawania mowy.
-- Przy włączonej „Rezerwie offline” (domyślnie) pobiera też model offline z Hugging Face i raz na dobę
-  pyta tam o nowszy. Nagranie nie jest do tego nigdzie wysyłane; transkrypcja nadal idzie do wykonawcy
-  post-processingu, jeśli tryb używa AI.
+- Przy włączonej „Rezerwie offline” (domyślnie) pobiera też model offline z Hugging Face, a po starcie
+  i potem raz na dobę pyta tam o nowszy. Nagranie nie jest do tego nigdzie wysyłane; transkrypcja nadal
+  idzie do wykonawcy post-processingu, jeśli tryb używa AI.
 - Ustawienia: `%APPDATA%\HyperRust\settings.json`. Historię wyłączysz na stronie „Ogólne”.
 
 ## Raporty o awariach

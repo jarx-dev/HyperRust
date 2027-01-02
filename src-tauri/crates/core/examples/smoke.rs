@@ -209,14 +209,21 @@ async fn main() {
         None => None,
         Some(dir) => {
             let (dir, language) = (std::path::Path::new(dir), settings.stt.language().expect("język"));
-            let model = offline::installed(dir).and_then(|i| i.model(dir, language));
-            Some(match model {
+            let mut current = offline::installed(dir);
+            if let Some(i) = &current {
+                if let Err(e) = i.check(dir).await {
+                    println!("model w katalogu nie wczytuje się, pobieram od nowa: {e}");
+                    current = None;
+                }
+            }
+            Some(match current.as_ref().and_then(|i| i.model(dir, language)) {
                 Some(m) => m,
                 None => {
                     let https = hyperrust_core::update::client().expect("klient HTTP");
                     let offer = offline::latest(&https, language).await.expect("katalog TinyASR");
                     let release = offer.release.expect("model dla języka");
-                    let installed = offline::install(&https, dir, &release, || offline::Gate::Go).await.expect("instalacja modelu");
+                    let installed = offline::install(&https, dir, &release, current.as_ref(), || offline::Gate::Go);
+                    let installed = installed.await.expect("instalacja modelu");
                     installed.model(dir, language).expect("model dla języka")
                 }
             })
