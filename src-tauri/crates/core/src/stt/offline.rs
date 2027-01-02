@@ -77,7 +77,8 @@ pub struct Offer {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
-    languages: Vec<String>,
+    /// The language it was looked up for.
+    language: String,
     asr: RemoteFile,
     vad: RemoteFile,
 }
@@ -164,7 +165,7 @@ fn resolve(repo: &Repo, entries: &[Entry], language: &str, library: u32) -> Resu
     let Some((asr, vad)) = best(entries, language, library).zip(vad) else {
         return Ok(Offer { release: None, needs_newer_app: true });
     };
-    let release = Release { languages: asr.languages.clone(), asr: remote_file(repo, asr)?, vad: remote_file(repo, vad)? };
+    let release = Release { language: language.to_string(), asr: remote_file(repo, asr)?, vad: remote_file(repo, vad)? };
     Ok(Offer { release: Some(release), needs_newer_app: newest.version > asr.version })
 }
 
@@ -178,27 +179,38 @@ pub enum Gate {
     Stop,
 }
 
+/// Wait until `gate` lets the download go on.
+async fn pass(gate: &impl Fn() -> Gate) -> Result<()> {
+    loop {
+        match gate() {
+            Gate::Go => return Ok(()),
+            Gate::Wait => tokio::time::sleep(Duration::from_millis(200)).await,
+            Gate::Stop => return Err(Error::Cancelled),
+        }
+    }
+}
+
 /// GET with at most `max` bytes of body, read as `gate` allows.
 async fn fetch(client: &Client, url: &str, max: u64, gate: &impl Fn() -> Gate) -> Result<Vec<u8>> {
     let stalled = |_| Error::Timeout(STALL_TIMEOUT);
+    pass(gate).await?;
     let mut resp: Response = tokio::time::timeout(STALL_TIMEOUT, client.get(url).send()).await.map_err(stalled)??;
-    if !resp.status().is_success() {
-        return Err(Error::from_status(resp.status().as_u16(), ""));
+    let status = resp.status();
+    if !status.is_success() {
+        // Not `from_status`: a refusal here is not about the user's API key.
+        return Err(Error::Http { status: status.as_u16(), message: "Hugging Face".into() });
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()).await.map_err(stalled)?? {
+    loop {
+        pass(gate).await?;
+        let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()).await.map_err(stalled)?? else {
+            return Ok(bytes);
+        };
         if (bytes.len() + chunk.len()) as u64 > max {
             return Err(Error::InvalidResponse(format!("TinyASR: > {max} B")));
         }
         bytes.extend_from_slice(&chunk);
-        while gate() == Gate::Wait {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        if gate() == Gate::Stop {
-            return Err(Error::Cancelled);
-        }
     }
-    Ok(bytes)
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(client: &Client, url: &str) -> Result<T> {
@@ -245,11 +257,22 @@ impl Installed {
         self.has_files(dir).then(|| OfflineModel { asr: file(dir, &self.asr), vad: file(dir, &self.vad), language })
     }
 
-    /// Load the model once, to find damaged files before a dictation needs them.
+    /// Load the model once, to find damaged or swapped files before a dictation needs them.
     pub async fn check(&self, dir: &Path) -> Result<()> {
+        let known = self.load_languages(dir).await?;
+        match self.languages.iter().find(|l| !known.contains(l)) {
+            Some(l) => Err(Error::Other(format!("TinyASR: {l}: {known:?}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Load the model and return the languages it knows.
+    async fn load_languages(&self, dir: &Path) -> Result<Vec<String>> {
         let (asr, vad) = (file(dir, &self.asr), file(dir, &self.vad));
-        let loads = blocking(move || tinyasr::Models::load_file(asr, vad).map(|_| ())).await?;
-        loads.map_err(|e| Error::Other(format!("TinyASR: {e}")))
+        let languages = blocking(move || {
+            tinyasr::Models::load_file(asr, vad).map(|m| m.langs().into_iter().map(String::from).collect())
+        });
+        languages.await?.map_err(|e| Error::Other(format!("TinyASR: {e}")))
     }
 }
 
@@ -272,13 +295,20 @@ pub async fn install(client: &Client, dir: &Path, release: &Release, gate: impl 
         added.push(target.clone());
         blocking(move || write_atomically(&target, &unpack(&packed)?)).await?.map_err(io)?;
     }
-    let new = Installed { languages: release.languages.clone(), asr: release.asr.sha256.clone(), vad: release.vad.sha256.clone() };
-    if let Err(e) = new.check(dir).await {
-        for path in added {
-            let _ = std::fs::remove_file(path);
+    let mut new = Installed { languages: Vec::new(), asr: release.asr.sha256.clone(), vad: release.vad.sha256.clone() };
+    let loaded = new.load_languages(dir).await.and_then(|known| match variant(&known, &release.language) {
+        Some(_) => Ok(known),
+        None => Err(Error::InvalidResponse(format!("TinyASR: {}: {known:?}", release.language))),
+    });
+    new.languages = match loaded {
+        Ok(known) => known,
+        Err(e) => {
+            for path in added {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
     if gate() == Gate::Stop {
         return Err(Error::Cancelled);
     }
@@ -290,7 +320,15 @@ pub async fn install(client: &Client, dir: &Path, release: &Release, gate: impl 
 /// Delete model files the installed model does not use. Only for the start of
 /// the app, before any dictation.
 pub fn cleanup(dir: &Path) {
-    let keep = installed(dir).map_or(Vec::new(), |i| vec![file(dir, &i.asr), file(dir, &i.vad)]);
+    let keep = match std::fs::read(dir.join(MANIFEST)) {
+        Ok(json) => match serde_json::from_slice::<Installed>(&json) {
+            Ok(i) => vec![file(dir, &i.asr), file(dir, &i.vad)],
+            Err(_) => return,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // Unreadable for now: it may name any of the files.
+        Err(_) => return,
+    };
     for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
         let hash = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(FILE_PREFIX));
         let ours = hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -403,6 +441,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stopped_download_sends_nothing() {
+        let client = crate::update::client().unwrap();
+        // The port refuses connections, so a request would give a network error.
+        let stopped = fetch(&client, "http://127.0.0.1:9/x", 1, &|| Gate::Stop).await;
+        assert!(matches!(stopped, Err(Error::Cancelled)));
+    }
+
+    #[tokio::test]
     async fn cleanup_deletes_only_unused_model_files() {
         let dir = std::env::temp_dir().join(format!("hyperrust-offline-core-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -421,6 +467,10 @@ mod tests {
         assert!(i.model(&dir, "pl").is_some() && i.check(&dir).await.is_err());
         std::fs::remove_file(file(&dir, &i.vad)).unwrap();
         assert!(i.model(&dir, "pl").is_none() && installed(&dir).is_none());
+        // A manifest that cannot be read protects every model file.
+        std::fs::write(dir.join(MANIFEST), b"{").unwrap();
+        cleanup(&dir);
+        assert!(file(&dir, &i.asr).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -428,7 +478,7 @@ mod tests {
     fn a_changed_file_is_an_update() {
         let (mut repo, entries) = catalog();
         let old = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();
-        let installed = Installed { languages: old.languages.clone(), asr: old.asr.sha256.clone(), vad: old.vad.sha256.clone() };
+        let installed = Installed { languages: vec!["pl".into()], asr: old.asr.sha256.clone(), vad: old.vad.sha256.clone() };
         assert!(old.is_installed(&installed));
         repo.siblings[1].lfs.as_mut().unwrap().sha256 = "f".repeat(64);
         let new = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();

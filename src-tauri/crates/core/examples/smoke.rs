@@ -265,7 +265,11 @@ async fn main() {
                     tl.llm_first_token = out.first_token;
                     tl.llm_done = Some(Instant::now());
                     llm_cost_usd = out.cost_usd;
-                    final_text = out.text;
+                    if out.text.trim().is_empty() {
+                        outcome_label = "llm_empty_raw".into();
+                    } else {
+                        final_text = out.text;
+                    }
                 }
                 Err(e) => {
                     tl.llm_done = Some(Instant::now());

@@ -315,7 +315,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                 ..TimingMeta::default()
             };
 
-            let outcome = match stt {
+            let mut outcome = match stt {
                 Ok(o) => o,
                 Err(Error::NoSpeech) => {
                     tracing::info!("nagranie bez mowy, pomijam");
@@ -366,7 +366,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                 _ => settings.stt.batch_model(),
             };
             let stt_model = stt_model.to_string();
-            let transcript = outcome.text.clone();
+            let transcript = std::mem::take(&mut outcome.text);
 
             let mut text = transcript.clone();
             let mut warning = None;
