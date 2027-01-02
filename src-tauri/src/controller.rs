@@ -9,6 +9,7 @@ use hyperrust_core::config::{HotkeyMode, SecretKey};
 use hyperrust_core::cue::Cue;
 use hyperrust_core::error::Error;
 use hyperrust_core::history::{prompt_sha, HistoryEntry};
+use hyperrust_core::http::Probe;
 use hyperrust_core::hotkey::{HotkeySpec, KeyEvent, PttAction, PttMachine, PttTiming};
 use hyperrust_core::session::{llm_label, post_process, stt_cost, transcribe};
 use hyperrust_core::stt::offline::LABEL;
@@ -302,6 +303,11 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let state = app.state::<AppState>();
             let min_samples = settings.audio.min_duration_ms as usize * TARGET_RATE as usize / 1000;
             let offline_model = crate::offline::model(&settings.stt);
+            // Asked only for the offline case, while the user still speaks.
+            let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
+            let ai_probe = ai_url
+                .filter(|_| offline_model.is_some() && settings.active_mode().post_process)
+                .map(|url| Probe::start(&state.http, url));
             let stt = transcribe(&state.http, &settings.stt, &stt_keys, offline_model.as_ref(), rx, min_samples).await;
             // The indicator can switch the mode while recording, so the mode
             // is read once the recording is over.
@@ -371,10 +377,10 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let mut text = transcript.clone();
             let mut warning = None;
             meta.outcome = "ok".into();
-            if mode.post_process {
+            let with_ai = mode.post_process && !outcome.skips_llm(ai_probe.as_ref()).await;
+            if with_ai {
                 overlay::set_for(&app, overlay_id, OverlayState::Processing { stage: tr!("Cleaning up", "Porządkowanie") });
-                let mut llm = settings.llm.for_mode(&mode);
-                outcome.limit_llm(&mut llm);
+                let llm = settings.llm.for_mode(&mode);
                 let raw = match (settings.paste.auto_paste, offline) {
                     (true, false) => tr!("pasted the raw transcript", "wklejono surową transkrypcję"),
                     (true, true) => tr!("pasted the offline transcript", "wklejono transkrypcję offline"),
@@ -400,11 +406,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                     Err(e) => {
                         tracing::warn!("post-processing {}: {e}", meta.llm);
                         meta.outcome = "llm_error_raw".into();
-                        warning = Some(if outcome.unreachable {
-                            tr!("AI unavailable — {raw}", "AI niedostępne — {raw}")
-                        } else {
-                            tr!("Post-processing: {e} — {raw}", "Post-processing: {e} — {raw}")
-                        });
+                        warning = Some(tr!("Post-processing: {e} — {raw}", "Post-processing: {e} — {raw}"));
                     }
                 }
                 tl.llm_done = Some(Instant::now());
@@ -456,7 +458,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                     device,
                     build: BUILD.build.into(),
                     stt_model,
-                    prompt_sha: if mode.post_process { prompt_sha(mode.system_prompt()) } else { String::new() },
+                    prompt_sha: if with_ai { prompt_sha(mode.system_prompt()) } else { String::new() },
                     transcript,
                     output,
                     timing: report,

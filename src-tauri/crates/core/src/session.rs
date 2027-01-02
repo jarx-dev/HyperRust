@@ -11,6 +11,7 @@ use crate::catalog;
 use crate::config::{LlmBackend, LlmSettings, SttSettings};
 use crate::dictionary::DictionaryEntry;
 use crate::error::{Error, Result};
+use crate::http::Probe;
 use crate::llm::{self, CliKind, LlmOutput};
 use crate::modes::Mode;
 use crate::stt::offline::{self, OfflineModel};
@@ -37,15 +38,17 @@ pub struct SttOutcome {
 }
 
 impl SttOutcome {
-    /// Without a network, don't wait the full limit for post-processing too.
-    pub fn limit_llm(&self, llm: &mut LlmSettings) {
-        if self.unreachable {
-            llm.timeout_ms = llm.timeout_ms.min(UNREACHABLE_LLM_TIMEOUT_MS);
-        }
+    /// Whether to skip post-processing: the speech provider could not be
+    /// reached and neither can the AI endpoint. One on this computer or in the
+    /// local network still answers its `probe`; a CLI has none and needs internet.
+    pub async fn skips_llm(&self, probe: Option<&Probe>) -> bool {
+        self.unreachable
+            && match probe {
+                Some(p) => p.gone().await,
+                None => true,
+            }
     }
 }
-
-const UNREACHABLE_LLM_TIMEOUT_MS: u64 = 6_000;
 
 /// Extra time, on top of the final-transcript timeout, for flushing the audio
 /// backlog to the socket after the key release.
@@ -80,7 +83,8 @@ struct LiveStream {
 /// [`Error::key_unusable`]) the recording goes to the next one as a batch request.
 ///
 /// When the provider fails altogether, `offline` recognizes the recording on
-/// this computer, less accurately.
+/// this computer, less accurately. When the provider cannot be reached at all
+/// (no internet), that happens right after the key release.
 pub async fn transcribe(
     client: &Client,
     stt_settings: &SttSettings,
@@ -92,6 +96,7 @@ pub async fn transcribe(
     let Some(first_key) = api_keys.first() else {
         return Err(Error::MissingKey(stt_settings.provider.label()));
     };
+    let probe = offline.map(|_| Probe::start(client, stt_settings.provider.base_url()));
     let mut connected_rx: Option<oneshot::Receiver<Instant>> = None;
     let mut live_tx: Option<mpsc::UnboundedSender<Vec<i16>>> = None;
     let mut live_task = None;
@@ -132,7 +137,23 @@ pub async fn transcribe(
     }
 
     let stream = live_task.map(|task| LiveStream { task, connecting });
-    let failed = match cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()).await {
+    let unreachable = async {
+        let gone = match &probe {
+            // The stream proves that the provider did answer.
+            Some(p) if connected_at.is_some() => p.gone_since().await,
+            Some(p) => p.gone().await,
+            None => false,
+        };
+        if !gone {
+            std::future::pending::<()>().await;
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        result = cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()) => result,
+        () = unreachable => Err(Error::Network(crate::tr!("no answer", "brak odpowiedzi"))),
+    };
+    let failed = match result {
         Err(e) if !matches!(e, Error::NoSpeech) => e,
         result => return result,
     };
