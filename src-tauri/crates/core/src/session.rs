@@ -1,6 +1,8 @@
 //! One dictation, minus the OS: audio chunks in, transcript (and optional
 //! post-processed text) out. Shared by the app and the headless smoke test.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::Client;
@@ -11,7 +13,7 @@ use crate::catalog;
 use crate::config::{LlmBackend, LlmSettings, SttSettings};
 use crate::dictionary::DictionaryEntry;
 use crate::error::{Error, Result};
-use crate::http::Probe;
+use crate::http::{Probe, PROBE_LIMIT};
 use crate::llm::{self, CliKind, LlmOutput};
 use crate::modes::Mode;
 use crate::stt::offline::{self, OfflineModel};
@@ -71,6 +73,33 @@ struct LiveStream {
     task: AbortOnDrop<Result<String>>,
     /// Still to come: the stream was not connected at the key release.
     connecting: Option<oneshot::Receiver<Instant>>,
+    /// Set when it connects after all.
+    connected_late: Arc<AtomicBool>,
+}
+
+/// A question whether a service is still there, running since the key release.
+struct Check {
+    probe: Arc<Probe>,
+    gone: AbortOnDrop<bool>,
+}
+
+impl Check {
+    fn start(probe: Arc<Probe>, window: Duration) -> Self {
+        let p = probe.clone();
+        Self { probe, gone: AbortOnDrop(tokio::spawn(async move { p.gone(window).await })) }
+    }
+
+    /// Whether the service is out of reach now, known within [`PROBE_LIMIT`]:
+    /// an answer from before the failure is out of date, so it is asked again.
+    async fn gone_now(mut self) -> bool {
+        if self.gone.0.is_finished() {
+            return self.probe.gone(PROBE_LIMIT).await;
+        }
+        match tokio::time::timeout(PROBE_LIMIT, &mut self.gone.0).await {
+            Ok(gone) => gone.unwrap_or(false),
+            Err(_) => true,
+        }
+    }
 }
 
 /// Collect the recording from `input` (closed on key release) and transcribe
@@ -98,7 +127,7 @@ pub async fn transcribe(
     let Some(first_key) = api_keys.first() else {
         return Err(Error::MissingKey(stt_settings.provider.label()));
     };
-    let probe = offline.map(|_| Probe::start(client, stt_settings.provider.base_url()));
+    let probe = offline.map(|_| Arc::new(Probe::start(stt_settings.provider.base_url())));
     let mut connected_rx: Option<oneshot::Receiver<Instant>> = None;
     let mut live_tx: Option<mpsc::UnboundedSender<Vec<i16>>> = None;
     let mut live_task = None;
@@ -138,23 +167,28 @@ pub async fn transcribe(
         return Err(Error::NoSpeech); // dropping `live_task` aborts the stream
     }
 
-    let stream = live_task.map(|task| LiveStream { task, connecting });
+    // A whole recording sent over a slow link can hold up the answers too.
+    let streaming = connected_at.is_some() && live_task.as_ref().is_some_and(|t| !t.0.is_finished());
+    let window = if streaming { PROBE_LIMIT } else { patience(audio.len()) };
+    let connected_late = Arc::new(AtomicBool::new(false));
+    let stream = live_task.map(|task| LiveStream { task, connecting, connected_late: connected_late.clone() });
     // Started now, so that waiting for the AI overlaps with the recognition.
-    let ai_gone = ai.map(|p| AbortOnDrop(tokio::spawn(async move { p.gone().await })));
+    let ai_check = ai.map(|p| Check::start(Arc::new(p), PROBE_LIMIT));
     // A connected stream outweighs a probe that never got an answer.
-    let probe_counts = |p: &&Probe| connected_at.is_none() || p.answered() == Some(true);
-    let judge = probe.as_ref().filter(probe_counts);
+    let answered = probe.as_ref().and_then(|p| p.answered());
+    let counts = connected_at.is_none() || answered == Some(true);
+    let mut stt_check = probe.clone().filter(|_| counts).map(|p| Check::start(p, window));
     let no_answer = || Err(Error::Network(crate::tr!("no answer", "brak odpowiedzi")));
-    let result = if judge.is_some_and(|p| p.answered() == Some(false)) {
+    let result = if stt_check.is_some() && answered == Some(false) {
         drop(stream);
         no_answer() // nothing is sent
     } else {
         let unreachable = async {
-            let gone = match judge {
-                Some(p) => p.gone().await,
+            let gone = match &mut stt_check {
+                Some(check) => (&mut check.gone.0).await.unwrap_or(false),
                 None => false,
             };
-            if !gone {
+            if !gone || (answered.is_none() && connected_late.load(Ordering::Relaxed)) {
                 std::future::pending::<()>().await;
             }
         };
@@ -175,8 +209,9 @@ pub async fn transcribe(
     // A refused key or missing credits say nothing about the network. An AI
     // without an address (CLI) is out of reach when the speech provider is.
     let ai_gone = matches!(failed, Error::Network(_) | Error::Timeout(_))
-        .then(|| ai_gone.or_else(|| probe.map(|p| AbortOnDrop(tokio::spawn(async move { p.gone().await })))))
-        .flatten();
+        .then(|| ai_check.or(stt_check).or_else(|| probe.map(|p| Check::start(p, PROBE_LIMIT))))
+        .flatten()
+        .map(|check| AbortOnDrop(tokio::spawn(check.gone_now())));
     match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
         Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
             text,
@@ -214,6 +249,7 @@ async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, 
             if tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await.is_err() {
                 return Err(Error::Timeout(OFFLINE_CONNECT_WAIT));
             }
+            stream.connected_late.store(true, Ordering::Relaxed);
         }
         limit = limit.min(patience(samples));
     }
@@ -395,7 +431,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(answer_ms)).await;
             Ok("tekst".to_string())
         });
-        LiveStream { task: AbortOnDrop(task), connecting: Some(rx) }
+        LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected_late: Arc::default() }
     }
 
     #[tokio::test(start_paused = true)]
@@ -412,7 +448,7 @@ mod tests {
             drop(tx);
             Err(Error::from_status(401, "bad key"))
         });
-        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx) };
+        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx), connected_late: Arc::default() };
         assert!(finish_stream(refused, full, second, true).await.unwrap_err().key_unusable());
     }
 

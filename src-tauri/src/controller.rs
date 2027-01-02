@@ -307,7 +307,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
             let ai_probe = ai_url
                 .filter(|_| offline_model.is_some() && settings.post_processes())
-                .map(|url| Probe::start(&state.http, url));
+                .map(Probe::start);
             let stt = transcribe(&state.http, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, min_samples).await;
             // The indicator can switch the mode while recording, so the mode
             // is read once the recording is over.

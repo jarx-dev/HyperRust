@@ -250,7 +250,7 @@ async fn main() {
             Instant::now() // key release
         });
         let ai_url = settings.llm.http_target().map(|(url, _)| url).filter(|url| !url.is_empty());
-        let ai_probe = ai_url.filter(|_| offline_model.is_some() && mode.post_process).map(|url| Probe::start(&client, url));
+        let ai_probe = ai_url.filter(|_| offline_model.is_some() && mode.post_process).map(Probe::start);
         let stt_fut = transcribe(&client, &settings.stt, &stt_keys, offline_model.as_ref(), ai_probe, rx, TARGET_RATE as usize / 4);
         let (stt_res, released) = tokio::join!(stt_fut, feeder);
         tl.released = Some(released.expect("feeder"));
