@@ -11,6 +11,7 @@ use hyperrust_core::error::Error;
 use hyperrust_core::history::{prompt_sha, HistoryEntry};
 use hyperrust_core::hotkey::{HotkeySpec, KeyEvent, PttAction, PttMachine, PttTiming};
 use hyperrust_core::session::{llm_label, post_process, stt_cost, transcribe};
+use hyperrust_core::stt::offline::LABEL;
 use hyperrust_core::stt::SttProviderKind;
 use hyperrust_core::timing::{Timeline, TimingMeta};
 use hyperrust_core::tr;
@@ -59,6 +60,9 @@ pub fn reset_preferred_stt_key() {
 /// The start cue waits this long, so a press cancelled right away (Ctrl+C with
 /// a bare-modifier shortcut, Escape) stays silent.
 const START_CUE_DELAY: Duration = Duration::from_millis(150);
+
+/// Post-processing limit after an offline transcript.
+const OFFLINE_LLM_TIMEOUT_MS: u64 = 6_000;
 
 struct Recording {
     released: Arc<Mutex<Option<Instant>>>,
@@ -300,7 +304,8 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let _busy = busy;
             let state = app.state::<AppState>();
             let min_samples = settings.audio.min_duration_ms as usize * TARGET_RATE as usize / 1000;
-            let stt = transcribe(&state.http, &settings.stt, &stt_keys, rx, min_samples).await;
+            let offline_model = crate::offline::model(&settings.stt);
+            let stt = transcribe(&state.http, &settings.stt, &stt_keys, offline_model.as_ref(), rx, min_samples).await;
             // The indicator can switch the mode while recording, so the mode
             // is read once the recording is over.
             let mode = state.settings().active_mode().clone();
@@ -337,7 +342,10 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                 meta.stt_cost_usd = Some(usd);
                 meta.stt_cost_estimated = estimated;
             }
-            if let Some(r) = &outcome.fallback_reason {
+            let offline = outcome.offline;
+            if offline {
+                meta.stt = LABEL.into();
+            } else if let Some(r) = &outcome.fallback_reason {
                 tracing::warn!("{}: fallback do trybu wsadowego: {r}", provider.label());
             }
             // The key tried first failed: say which one took over, and keep it first.
@@ -352,7 +360,11 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                     tr!("main key", "klucz główny")
                 }
             });
-            let stt_model = if outcome.streamed { settings.stt.realtime_model() } else { settings.stt.batch_model() };
+            let stt_model = match (offline, outcome.streamed) {
+                (true, _) => LABEL,
+                (_, true) => settings.stt.realtime_model(),
+                _ => settings.stt.batch_model(),
+            };
             let stt_model = stt_model.to_string();
             let transcript = outcome.text.clone();
 
@@ -361,7 +373,11 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             meta.outcome = "ok".into();
             if mode.post_process {
                 overlay::set_for(&app, overlay_id, OverlayState::Processing { stage: tr!("Cleaning up", "Porządkowanie") });
-                let llm = settings.llm.for_mode(&mode);
+                let mut llm = settings.llm.for_mode(&mode);
+                if offline {
+                    // Probably no network: don't wait the full limit for it again.
+                    llm.timeout_ms = llm.timeout_ms.min(OFFLINE_LLM_TIMEOUT_MS);
+                }
                 meta.llm = llm_label(&llm);
                 let llm_key = llm.secret().and_then(|k| state.secrets.get(k));
                 match post_process(&state.http, &llm, &mode, &settings.stt.dictionary, &text, llm_key.as_deref()).await {
@@ -381,7 +397,11 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                     Err(e) => {
                         tracing::warn!("post-processing {}: {e}", meta.llm);
                         meta.outcome = "llm_error_raw".into();
-                        warning = Some(tr!("Post-processing: {e} — pasted the raw transcript", "Post-processing: {e} — wklejono surową transkrypcję"));
+                        warning = Some(if offline {
+                            tr!("AI unavailable — pasted the offline transcript", "AI niedostępne — wklejono transkrypcję offline")
+                        } else {
+                            tr!("Post-processing: {e} — pasted the raw transcript", "Post-processing: {e} — wklejono surową transkrypcję")
+                        });
                     }
                 }
                 tl.llm_done = Some(Instant::now());
@@ -415,6 +435,7 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let done = if auto_paste { tr!("Pasted", "Wklejono") } else { tr!("Copied to the clipboard", "Skopiowano do schowka") };
             let done = match switched_to {
                 Some(key) => format!("{done} · {key}"),
+                None if offline => format!("{done} · offline"),
                 None => done,
             };
             match warning {

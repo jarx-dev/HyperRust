@@ -26,6 +26,15 @@ Przy modelu jest też cena za godzinę mowy, a przy modelach rozliczanych za tok
 
 Nowego dostawcę dodaje się, implementując `BatchProvider` (budowa zapytania i parsowanie odpowiedzi), a opcjonalnie też `LiveProtocol` (ramki WebSocket) w `src-tauri/crates/core/src/stt/`. Kształt zapytań ustalono z dokumentacji dostawców z 15.10.2026; parsowanie jest testowane na nagranych odpowiedziach (`tests/fixtures/`).
 
+### Rezerwa offline (TinyASR)
+
+Gdy dostawca zawiedzie (brak sieci, awaria, odrzucony klucz, brak kredytów na wszystkich kontach), to samo nagranie rozpoznaje na procesorze [TinyASR](https://github.com/dkaraush/tinyasr) (Apache 2.0, Rust bez zależności; `core/src/stt/offline.rs`). Wskaźnik pokazuje wtedy „Wklejono · offline”, a `timings.jsonl` i historia mają `TinyASR`. Brak klucza w ustawieniach nadal kończy się komunikatem, bo rezerwa nie jest osobnym dostawcą. Napisy SRT do filmów z niej nie korzystają.
+
+- **Dlaczego tylko rezerwa.** Autorzy podają dla polskiego 7,0% błędnych słów (FLEURS) i 5,9% (Common Voice 17). W próbie na 11 prawdziwych nagraniach z 2.01.2027 zwykłe zdania były w większości poprawne, ale model przekręcał nazwy i terminy techniczne i czasem zmyślał słowa. Hasła ze słownika dostaje jako podpowiedzi.
+- **Czas.** Na NUC 40 s nagrania: 1,7 s od puszczenia klawisza bez sieci, 3,3 s przy odrzuconym kluczu (w tym odpowiedzi dostawcy). Model wczytuje się dopiero przy awarii (ok. 0,25 s), więc na co dzień nie zajmuje pamięci. Gdy rezerwa jest gotowa, aplikacja krócej czeka na martwe połączenie: 3 s na niepołączony strumień, potem 5 s i 0,1 s na każdą sekundę nagrania na etap. Zwykłego dyktowania to nie zmienia. Post-processing po transkrypcji offline ma limit 6 s.
+- **Model i aktualizacje.** Modele są w repozytorium [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), po jednym na grupę języków (polski razem z czeskim i słowackim). Aplikacja wybiera go z `models.json` według języka dyktowania, sprawdza SHA-256 z API Hugging Face, próbnie wczytuje i zapisuje w `%LOCALAPPDATA%\HyperRust\offline-model`. Raz na dobę porównuje sumy: nowszy model zgłasza jednym powiadomieniem Windows i przyciskiem „Aktualizuj model” na stronie „Rozpoznawanie mowy”. Sam się nie podmienia. Gdy nowszy model wymaga nowszej biblioteki, strona mówi, że potrzebna jest nowsza wersja HyperRust: trzeba wtedy podnieść `tinyasr` w `crates/core/Cargo.toml`.
+- **Próba bez aplikacji.** `ELEVENLABS_API_KEY=zly cargo run --release -p hyperrust-core --example smoke -- --wav nagranie.wav --no-llm --offline KATALOG` pobiera model do katalogu i przechodzi na niego po odmowie dostawcy.
+
 ## Post-processing
 
 | Wykonawca | Jak | Koszt |

@@ -53,6 +53,7 @@ interface Settings {
     streaming: boolean;
     models: Record<string, string>;
     final_timeout_ms: number;
+    offline_fallback: boolean;
     dictionary: DictionaryEntry[];
   };
   llm: {
@@ -438,6 +439,7 @@ function fillForm(): void {
   $<HTMLSelectElement>("hotkey_mode").value = s.hotkey_mode;
   $<HTMLSelectElement>("stt_provider").value = s.stt.provider;
   bindValue("stt_language", s.stt.language);
+  bindCheck("stt_offline_fallback", s.stt.offline_fallback);
   bindCheck("stt_streaming", s.stt.streaming);
   for (const k of MODEL_KEYS) bindValue(`m_${k}`, s.stt.models[k] ?? "");
   bindValue("stt_final_timeout_ms", s.stt.final_timeout_ms);
@@ -483,6 +485,7 @@ function readForm(): Settings {
   s.hotkey_mode = $<HTMLSelectElement>("hotkey_mode").value as Settings["hotkey_mode"];
   s.stt.provider = $<HTMLSelectElement>("stt_provider").value as SttProvider;
   s.stt.language = $("stt_language").value.trim();
+  s.stt.offline_fallback = $("stt_offline_fallback").checked;
   s.stt.streaming = $("stt_streaming").checked;
   for (const k of MODEL_KEYS) s.stt.models[k] = $(`m_${k}`).value.trim();
   s.stt.final_timeout_ms = num("stt_final_timeout_ms");
@@ -1721,6 +1724,47 @@ void listen("model-notice", () => {
   for (const provider of sttModelLists.keys()) staleSttLists.add(provider);
 });
 
+// ---------- speech recognition: the offline model ----------
+
+/** `offline::OfflineStatus`. */
+interface OfflineStatus {
+  phase: "off" | "no_language" | "unsupported" | "downloading" | "failed" | "waiting" | "ready";
+  update: boolean;
+  needs_newer_app: boolean;
+  error: string | null;
+}
+
+const OFFLINE_TEXT = {
+  no_language: "offlineNoLanguage",
+  unsupported: "offlineUnsupported",
+  downloading: "offlineDownloading",
+  failed: "offlineFailed",
+  waiting: "offlineWaiting",
+} as const;
+
+function offlineText(s: OfflineStatus): string {
+  if (s.phase === "off") return "";
+  const error = s.error ?? "";
+  if (s.phase !== "ready") return t(OFFLINE_TEXT[s.phase], { error });
+  if (s.error) return t("offlineUpdateFailed", { error });
+  return t(s.update ? "offlineNewer" : s.needs_newer_app ? "offlineNeedsApp" : "offlineReady");
+}
+
+/** Describes the saved settings, like the model itself. */
+async function loadOfflineStatus(): Promise<void> {
+  const s = await invoke<OfflineStatus>("get_offline_status");
+  $<HTMLElement>("offline-status").textContent = offlineText(s);
+  const update = $<HTMLButtonElement>("offline-update");
+  update.hidden = !s.update;
+  update.disabled = false;
+}
+
+$<HTMLButtonElement>("offline-update").addEventListener("click", async () => {
+  $<HTMLButtonElement>("offline-update").disabled = true;
+  await invoke("update_offline_model");
+});
+void listen("offline-model", () => void loadOfflineStatus());
+
 // ---------- overview: new models ----------
 
 function newsCard(
@@ -1944,7 +1988,10 @@ function pageShown(name: string): void {
     void loadModels();
     void loadRanking();
   }
-  if (name === "stt") void loadSttModels();
+  if (name === "stt") {
+    void loadSttModels();
+    void loadOfflineStatus();
+  }
   if (name === "modes") {
     refreshModeModels();
     void loadModels();

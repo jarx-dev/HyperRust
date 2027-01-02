@@ -65,6 +65,10 @@ panic = "abort"
 strip = true
 incremental = false
 
+# Number crunching: "s" would make offline recognition slow.
+[profile.release.package.tinyasr]
+opt-level = 3
+
 # Faster cross builds for the Tailscale dev-update loop (scripts/publish-dev.sh).
 [profile.dev-release]
 inherits = "release"

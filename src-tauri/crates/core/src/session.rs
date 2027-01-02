@@ -13,6 +13,7 @@ use crate::dictionary::DictionaryEntry;
 use crate::error::{Error, Result};
 use crate::llm::{self, CliKind, LlmOutput};
 use crate::modes::Mode;
+use crate::stt::offline::{self, OfflineModel};
 use crate::stt::{self, live, SttProviderKind, SttRequest};
 
 #[derive(Debug, Clone)]
@@ -20,7 +21,10 @@ pub struct SttOutcome {
     pub text: String,
     /// The transcript came from the streaming session (no batch fallback).
     pub streamed: bool,
-    /// Why streaming was abandoned for a batch request, if it was.
+    /// The provider failed and the offline model recognized the recording.
+    pub offline: bool,
+    /// Why streaming was abandoned for a batch request, or the cloud for the
+    /// offline model.
     pub fallback_reason: Option<String>,
     pub audio_samples: usize,
     pub connected_at: Option<Instant>,
@@ -33,6 +37,10 @@ pub struct SttOutcome {
 /// Extra time, on top of the final-transcript timeout, for flushing the audio
 /// backlog to the socket after the key release.
 const LIVE_FLUSH_GRACE: Duration = Duration::from_secs(3);
+
+/// A stream still not connected this long after the key release is given up
+/// when an offline model can take over.
+const OFFLINE_CONNECT_WAIT: Duration = Duration::from_secs(3);
 
 /// Aborts the streaming task when dropped, so a cancelled dictation (Escape,
 /// a too-short tap, a newer recording) also stops sending audio upstream.
@@ -51,10 +59,14 @@ impl<T> Drop for AbortOnDrop<T> {
 /// `api_keys` are accounts of the same provider, the preferred one first: it
 /// streams, and when an account refuses its key or has no credits left (see
 /// [`Error::key_unusable`]) the recording goes to the next one as a batch request.
+///
+/// When the provider fails altogether, `offline` recognizes the recording on
+/// this computer, less accurately.
 pub async fn transcribe(
     client: &Client,
     stt_settings: &SttSettings,
     api_keys: &[String],
+    offline: Option<&OfflineModel>,
     mut input: mpsc::UnboundedReceiver<Vec<i16>>,
     min_samples: usize,
 ) -> Result<SttOutcome> {
@@ -95,15 +107,63 @@ pub async fn transcribe(
         return Err(Error::NoSpeech); // dropping `live_task` aborts the stream
     }
 
+    let failed = match cloud(client, stt_settings, api_keys, live_task, &audio, connected_at, offline.is_some()).await {
+        Err(e) if !matches!(e, Error::NoSpeech) => e,
+        result => return result,
+    };
+    let Some(model) = offline else {
+        return Err(failed);
+    };
+    tracing::warn!("{}: {failed}; rozpoznaję na komputerze ({})", stt_settings.provider.label(), offline::LABEL);
+    match offline::transcribe(model, &audio, &crate::dictionary::keyterms(&stt_settings.dictionary)).await {
+        Ok(text) if !text.trim().is_empty() => Ok(SttOutcome {
+            text,
+            streamed: false,
+            offline: true,
+            fallback_reason: Some(failed.to_string()),
+            audio_samples: audio.len(),
+            connected_at,
+            cost_usd: Some(0.0),
+            key_index: 0,
+        }),
+        Ok(_) => Err(failed),
+        Err(e) => {
+            tracing::warn!("{e}");
+            Err(failed)
+        }
+    }
+}
+
+/// How long a stage may take after the key release before the offline model
+/// is the better answer; cloud providers normally need 0.2–1.5 s.
+fn patience(samples: usize) -> Duration {
+    Duration::from_secs(5) + Duration::from_millis(samples as u64 * 100 / TARGET_RATE as u64)
+}
+
+/// Finish the live stream or send the recording as a batch. With an offline
+/// model waiting (`has_offline`) a dead connection is given up sooner.
+async fn cloud(
+    client: &Client,
+    stt_settings: &SttSettings,
+    api_keys: &[String],
+    live_task: Option<AbortOnDrop<Result<String>>>,
+    audio: &[i16],
+    connected_at: Option<Instant>,
+    has_offline: bool,
+) -> Result<SttOutcome> {
     let mut fallback_reason = None;
     let mut key_index = 0;
     if let Some(mut task) = live_task {
-        let limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
+        let mut limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
+        if has_offline {
+            limit = limit.min(if connected_at.is_some() { patience(audio.len()) } else { OFFLINE_CONNECT_WAIT });
+        }
         match tokio::time::timeout(limit, &mut task.0).await {
             Ok(Ok(Ok(text))) if !text.trim().is_empty() => {
                 return Ok(SttOutcome {
                     text: text.trim().to_string(),
                     streamed: true,
+                    offline: false,
                     fallback_reason: None,
                     audio_samples: audio.len(),
                     connected_at,
@@ -129,8 +189,15 @@ pub async fn transcribe(
         );
     }
 
+    // Only after a failed stream: a batch-only model may be slow and still fine.
+    let limit = (has_offline && fallback_reason.is_some()).then(|| patience(audio.len()));
     let (text, cost_usd) = loop {
-        match transcribe_once(client, stt_settings, &api_keys[key_index], &audio).await {
+        let request = transcribe_once(client, stt_settings, &api_keys[key_index], audio);
+        let result = match limit {
+            Some(limit) => tokio::time::timeout(limit, request).await.unwrap_or(Err(Error::Timeout(limit))),
+            None => request.await,
+        };
+        match result {
             Err(e) if e.key_unusable() && key_index + 1 < api_keys.len() => {
                 tracing::warn!("{}: klucz nr {} nie działa ({e}), próbuję następnego", stt_settings.provider.label(), key_index + 1);
                 key_index += 1;
@@ -138,7 +205,7 @@ pub async fn transcribe(
             result => break result?,
         }
     };
-    Ok(SttOutcome { text, streamed: false, fallback_reason, audio_samples: audio.len(), connected_at, cost_usd, key_index })
+    Ok(SttOutcome { text, streamed: false, offline: false, fallback_reason, audio_samples: audio.len(), connected_at, cost_usd, key_index })
 }
 
 /// Batch transcription of a complete recording, with the billed cost when
@@ -236,6 +303,7 @@ mod tests {
         let mut outcome = SttOutcome {
             text: "x".into(),
             streamed: true,
+            offline: false,
             fallback_reason: None,
             audio_samples: minute,
             connected_at: None,

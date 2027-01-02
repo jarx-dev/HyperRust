@@ -48,6 +48,8 @@ pub struct ModelNotice {
 struct Seen {
     notified: BTreeMap<String, u64>,
     dismissed: BTreeMap<String, u64>,
+    /// The offline model last announced (`Release::id`).
+    offline: String,
 }
 
 fn covers(seen: &BTreeMap<String, u64>, notice: &ModelNotice) -> bool {
@@ -178,6 +180,21 @@ fn notify(app: &AppHandle, n: ModelNotice) {
     update_seen(|s| {
         s.notified.insert(n.owner, n.created);
     });
+}
+
+/// One notification per newer offline model (`id`); the button is on the
+/// speech recognition page, which a click opens.
+pub fn announce_offline_model(app: &AppHandle, id: String) {
+    if seen().lock().expect("model news").offline == id {
+        return;
+    }
+    tracing::info!("nowszy model offline");
+    let title = hyperrust_core::tr!("Newer offline speech model", "Nowszy model rozpoznawania offline");
+    let body = hyperrust_core::tr!("Click to update it in the settings.", "Kliknij, aby zaktualizować go w ustawieniach.");
+    match toast::show(app, &title, &body) {
+        Ok(()) => update_seen(|s| s.offline = id),
+        Err(e) => tracing::warn!("powiadomienie Windows: {e}"),
+    }
 }
 
 /// Text for a toast's XML: the model name comes from the network.

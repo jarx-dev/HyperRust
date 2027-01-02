@@ -7,6 +7,7 @@
 
 pub mod elevenlabs;
 pub mod live;
+pub mod offline;
 pub mod openai;
 pub mod openrouter;
 pub mod xai;

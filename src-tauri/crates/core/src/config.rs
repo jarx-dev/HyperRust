@@ -130,6 +130,9 @@ pub struct SttSettings {
     pub final_timeout_ms: u64,
     /// Names the speech model gets wrong; see [`crate::dictionary`].
     pub dictionary: Vec<DictionaryEntry>,
+    /// Keep a local model for `language` and use it when the provider fails
+    /// (see [`crate::stt::offline`]).
+    pub offline_fallback: bool,
 }
 
 impl Default for SttSettings {
@@ -141,6 +144,7 @@ impl Default for SttSettings {
             models: SttModels::default(),
             final_timeout_ms: 10_000,
             dictionary: crate::dictionary::default_entries(),
+            offline_fallback: true,
         }
     }
 }

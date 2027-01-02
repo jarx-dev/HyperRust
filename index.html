@@ -338,6 +338,13 @@
               <label class="set-text" for="stt_language"><b data-t="language"></b><small data-t="languageHint"></small></label>
               <input id="stt_language" class="short" maxlength="8" placeholder="auto" />
             </div>
+            <div class="set">
+              <label class="set-text" for="stt_offline_fallback"><b data-t="offline"></b><small data-t="offlineHint"></small><small id="offline-status" aria-live="polite"></small></label>
+              <div class="ctl">
+                <button type="button" id="offline-update" data-t="offlineUpdate" hidden></button>
+                <input type="checkbox" class="switch" role="switch" id="stt_offline_fallback" />
+              </div>
+            </div>
           </div>
           <p class="hint" id="stt-models-status"></p>
           <details class="adv">
