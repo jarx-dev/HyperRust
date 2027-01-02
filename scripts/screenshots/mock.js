@@ -263,7 +263,7 @@
     get_model_notice: () => window.MOCK_NOTICE ?? null,
     dismiss_model_notice: () => (window.MOCK_NOTICE = null),
     // Set window.MOCK_OFFLINE to see other states of the offline model.
-    get_offline_status: () => window.MOCK_OFFLINE ?? { phase: "ready", update: false, needs_newer_app: false, error: null },
+    get_offline_status: () => window.MOCK_OFFLINE ?? { phase: "ready", update: false, needs_newer_app: false, error: null, install_failed: false, retries_soon: true },
     list_stt_models: () => ({
       batch: [{ id: "scribe_v3", name: "scribe_v3", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.2 } }],
       realtime: [{ id: "scribe_v3_live", name: "scribe_v3_live", owner: "elevenlabs", created: null, price: { unit: "hour", usd: 0.22 } }],

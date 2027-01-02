@@ -11,22 +11,23 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::update::write_atomically;
+use crate::update::{sha256_hex, write_atomically};
 
 pub const LABEL: &str = "TinyASR";
 const REPO_URL: &str = "https://huggingface.co/TelegramMessenger/TinyASR";
 const REPO_API_URL: &str = "https://huggingface.co/api/models/TelegramMessenger/TinyASR?blobs=true";
 /// Entry of `models.json` with the voice activity detector every model needs.
 const VAD: &str = "silero-vad";
-const MANIFEST: &str = "installed.json";
-const META_TIMEOUT: Duration = Duration::from_secs(20);
+const MANIFEST: &str = "tinyasr.json";
+/// Start of every model file's name; [`cleanup`] touches nothing else.
+const FILE_PREFIX: &str = "tinyasr-";
 /// A download with no data for this long has stalled.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_METADATA: u64 = 4 << 20;
 const MAX_DOWNLOAD: u64 = 200 << 20;
 const MAX_UNPACKED: u64 = 400 << 20;
 const MAX_THREADS: usize = 4;
@@ -64,15 +65,21 @@ struct RemoteFile {
     size: u64,
 }
 
-/// The model the repository offers for a language right now.
+/// What the repository has for a language right now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Offer {
+    /// The newest model this library reads.
+    pub release: Option<Release>,
+    /// There is a newer (or the only) model that needs a newer library, that
+    /// is, a newer HyperRust.
+    pub needs_newer_app: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     languages: Vec<String>,
     asr: RemoteFile,
     vad: RemoteFile,
-    /// The repository has an even newer model that only a newer library
-    /// (that is, a newer HyperRust) can read.
-    pub needs_newer_app: bool,
 }
 
 impl Release {
@@ -144,36 +151,64 @@ fn remote_file(repo: &Repo, entry: &Entry) -> Result<RemoteFile> {
     Ok(RemoteFile { url: format!("{REPO_URL}/resolve/{}/{path}", repo.sha), sha256: lfs.sha256.to_lowercase(), size: lfs.size })
 }
 
-fn resolve(repo: &Repo, entries: &[Entry], language: &str, library: u32) -> Result<Option<Release>> {
-    let Some(asr) = best(entries, language, library) else {
-        return Ok(None);
+fn resolve(repo: &Repo, entries: &[Entry], language: &str, library: u32) -> Result<Offer> {
+    let Some(newest) = best(entries, language, u32::MAX) else {
+        return Ok(Offer::default());
     };
-    let vad = entries
-        .iter()
-        .filter(|e| e.version <= library && e.languages.iter().any(|l| l == VAD))
-        .max_by_key(|e| e.version)
-        .ok_or_else(|| Error::InvalidResponse(format!("TinyASR: {VAD}")))?;
-    let newest = best(entries, language, u32::MAX).map_or(0, |e| e.version);
-    Ok(Some(Release {
-        languages: asr.languages.clone(),
-        asr: remote_file(repo, asr)?,
-        vad: remote_file(repo, vad)?,
-        needs_newer_app: newest > asr.version,
-    }))
+    let mut vads: Vec<&Entry> = entries.iter().filter(|e| e.languages.iter().any(|l| l == VAD)).collect();
+    if vads.is_empty() {
+        return Err(Error::InvalidResponse(format!("TinyASR: {VAD}")));
+    }
+    vads.retain(|e| e.version <= library);
+    let vad = vads.into_iter().max_by_key(|e| e.version);
+    let Some((asr, vad)) = best(entries, language, library).zip(vad) else {
+        return Ok(Offer { release: None, needs_newer_app: true });
+    };
+    let release = Release { languages: asr.languages.clone(), asr: remote_file(repo, asr)?, vad: remote_file(repo, vad)? };
+    Ok(Offer { release: Some(release), needs_newer_app: newest.version > asr.version })
+}
+
+/// Whether a download may go on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gate {
+    Go,
+    /// A dictation runs: leave it the network.
+    Wait,
+    /// The model is no longer wanted.
+    Stop,
+}
+
+/// GET with at most `max` bytes of body, read as `gate` allows.
+async fn fetch(client: &Client, url: &str, max: u64, gate: &impl Fn() -> Gate) -> Result<Vec<u8>> {
+    let stalled = |_| Error::Timeout(STALL_TIMEOUT);
+    let mut resp: Response = tokio::time::timeout(STALL_TIMEOUT, client.get(url).send()).await.map_err(stalled)??;
+    if !resp.status().is_success() {
+        return Err(Error::from_status(resp.status().as_u16(), ""));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()).await.map_err(stalled)?? {
+        if (bytes.len() + chunk.len()) as u64 > max {
+            return Err(Error::InvalidResponse(format!("TinyASR: > {max} B")));
+        }
+        bytes.extend_from_slice(&chunk);
+        while gate() == Gate::Wait {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        if gate() == Gate::Stop {
+            return Err(Error::Cancelled);
+        }
+    }
+    Ok(bytes)
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(client: &Client, url: &str) -> Result<T> {
-    let resp = client.get(url).timeout(META_TIMEOUT).send().await?;
-    let status = resp.status();
-    let body = resp.text().await?;
-    if !status.is_success() {
-        return Err(Error::from_status(status.as_u16(), &body));
-    }
-    serde_json::from_str(&body).map_err(|e| Error::InvalidResponse(format!("TinyASR: {e}")))
+    let body = fetch(client, url, MAX_METADATA, &|| Gate::Go).await?;
+    serde_json::from_slice(&body).map_err(|e| Error::InvalidResponse(format!("TinyASR: {e}")))
 }
 
-/// Ask the repository for the current model of `language`; `None` when TinyASR has none.
-pub async fn latest(client: &Client, language: &str) -> Result<Option<Release>> {
+/// Ask the repository for the current model of `language`. `client` is
+/// [`crate::update::client`], which never leaves HTTPS: the hashes come this way.
+pub async fn latest(client: &Client, language: &str) -> Result<Offer> {
     let repo: Repo = get_json(client, REPO_API_URL).await?;
     if repo.sha.is_empty() || !repo.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidResponse("TinyASR: commit".into()));
@@ -183,83 +218,92 @@ pub async fn latest(client: &Client, language: &str) -> Result<Option<Release>> 
 }
 
 fn file(dir: &Path, sha256: &str) -> PathBuf {
-    dir.join(format!("{sha256}.bin"))
+    dir.join(format!("{FILE_PREFIX}{sha256}.bin"))
 }
 
 /// The installed model, if its files are still there.
 pub fn installed(dir: &Path) -> Option<Installed> {
     let json = std::fs::read(dir.join(MANIFEST)).ok()?;
     let i: Installed = serde_json::from_slice(&json).ok()?;
-    (file(dir, &i.asr).is_file() && file(dir, &i.vad).is_file()).then_some(i)
+    i.has_files(dir).then_some(i)
+}
+
+/// Forget an installed model that no longer loads; [`install`] then downloads
+/// its files again.
+pub fn discard(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(MANIFEST));
 }
 
 impl Installed {
-    /// This model set to recognize `language`, when it knows it.
+    fn has_files(&self, dir: &Path) -> bool {
+        file(dir, &self.asr).is_file() && file(dir, &self.vad).is_file()
+    }
+
+    /// This model set to recognize `language`, when it knows it and its files are there.
     pub fn model(&self, dir: &Path, language: &str) -> Option<OfflineModel> {
         let language = variant(&self.languages, language)?.to_string();
-        Some(OfflineModel { asr: file(dir, &self.asr), vad: file(dir, &self.vad), language })
+        self.has_files(dir).then(|| OfflineModel { asr: file(dir, &self.asr), vad: file(dir, &self.vad), language })
+    }
+
+    /// Load the model once, to find damaged files before a dictation needs them.
+    pub async fn check(&self, dir: &Path) -> Result<()> {
+        let (asr, vad) = (file(dir, &self.asr), file(dir, &self.vad));
+        let loads = blocking(move || tinyasr::Models::load_file(asr, vad).map(|_| ())).await?;
+        loads.map_err(|e| Error::Other(format!("TinyASR: {e}")))
     }
 }
 
 /// Download what `release` needs, check that it loads and make it the
-/// installed model. The previous one works until then. The download stands
-/// still while `busy` says so, to leave the network to a dictation.
-pub async fn install(client: &Client, dir: &Path, release: &Release, busy: impl Fn() -> bool) -> Result<Installed> {
+/// installed model. The previous one works until then, and its files stay
+/// until [`cleanup`]: a dictation may have chosen it and open them only when
+/// the cloud fails.
+pub async fn install(client: &Client, dir: &Path, release: &Release, gate: impl Fn() -> Gate) -> Result<Installed> {
     let io = |e: std::io::Error| Error::Other(format!("{}: {e}", dir.display()));
     std::fs::create_dir_all(dir).map_err(io)?;
+    let current = installed(dir);
+    let in_use = |f: &RemoteFile| current.as_ref().is_some_and(|i| i.asr == f.sha256 || i.vad == f.sha256);
+    let mut added = Vec::new();
     for f in [&release.vad, &release.asr] {
-        let target = file(dir, &f.sha256);
-        if target.is_file() {
+        if in_use(f) {
             continue;
         }
-        let packed = download(client, f, &busy).await?;
+        let packed = download(client, f, &gate).await?;
+        let target = file(dir, &f.sha256);
+        added.push(target.clone());
         blocking(move || write_atomically(&target, &unpack(&packed)?)).await?.map_err(io)?;
     }
     let new = Installed { languages: release.languages.clone(), asr: release.asr.sha256.clone(), vad: release.vad.sha256.clone() };
-    let (asr, vad) = (file(dir, &new.asr), file(dir, &new.vad));
-    let loads = {
-        let (asr, vad) = (asr.clone(), vad.clone());
-        blocking(move || tinyasr::Models::load_file(asr, vad).map(|_| ())).await?
-    };
-    if let Err(e) = loads {
-        // The model in use may share a file with the broken one.
-        let keep = installed(dir).map_or(Vec::new(), |i| vec![file(dir, &i.asr), file(dir, &i.vad)]);
-        remove_others(dir, &keep);
-        return Err(Error::Other(format!("TinyASR: {e}")));
+    if let Err(e) = new.check(dir).await {
+        for path in added {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    if gate() == Gate::Stop {
+        return Err(Error::Cancelled);
     }
     let json = serde_json::to_vec_pretty(&new).expect("manifest serialize");
     write_atomically(&dir.join(MANIFEST), &json).map_err(io)?;
-    remove_others(dir, &[asr, vad]);
     Ok(new)
 }
 
-/// Delete models no longer in use. One a dictation is reading stays until the next install.
-fn remove_others(dir: &Path, keep: &[PathBuf]) {
+/// Delete model files the installed model does not use. Only for the start of
+/// the app, before any dictation.
+pub fn cleanup(dir: &Path) {
+    let keep = installed(dir).map_or(Vec::new(), |i| vec![file(dir, &i.asr), file(dir, &i.vad)]);
     for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
-        let ours = path.extension().is_some_and(|x| x == "bin" || x == "part");
+        let hash = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(FILE_PREFIX));
+        let ours = hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            && path.extension().is_some_and(|x| x == "bin" || x == "part");
         if ours && !keep.contains(&path) {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
-async fn download(client: &Client, f: &RemoteFile, busy: &impl Fn() -> bool) -> Result<Vec<u8>> {
-    let stalled = |_| Error::Timeout(STALL_TIMEOUT);
-    let mut resp = tokio::time::timeout(STALL_TIMEOUT, client.get(&f.url).send()).await.map_err(stalled)??;
-    if !resp.status().is_success() {
-        return Err(Error::from_status(resp.status().as_u16(), ""));
-    }
-    let mut bytes = Vec::with_capacity(f.size as usize);
-    while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()).await.map_err(stalled)?? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() as u64 > f.size {
-            break;
-        }
-        while busy() {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-    let sha256: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+async fn download(client: &Client, f: &RemoteFile, gate: &impl Fn() -> Gate) -> Result<Vec<u8>> {
+    let bytes = fetch(client, &f.url, f.size, gate).await?;
+    let sha256 = sha256_hex(&bytes);
     if sha256 != f.sha256 {
         return Err(Error::InvalidResponse(format!("TinyASR: SHA-256 {sha256} ≠ {}", f.sha256)));
     }
@@ -343,24 +387,51 @@ mod tests {
     #[test]
     fn picks_the_newest_model_this_library_reads() {
         let (repo, entries) = catalog();
-        let pl = resolve(&repo, &entries, "pl", 11).unwrap().unwrap();
+        let url = |language: &str, library: u32| {
+            let offer = resolve(&repo, &entries, language, library).unwrap();
+            (offer.release.map(|r| r.asr.url.rsplit('/').next().unwrap().to_string()), offer.needs_newer_app)
+        };
+        assert_eq!(url("pl", 11), (Some("pl.gz".into()), true));
+        assert_eq!(url("pl", 12), (Some("pl2.gz".into()), false));
+        assert_eq!(url("en", 10), (Some("en-ru.gz".into()), true));
+        assert_eq!(url("en", 11), (Some("en.gz".into()), false));
+        assert_eq!(url("xx", 11), (None, false));
+        // Only models this library is too old for.
+        assert_eq!(url("pl", 9), (None, true));
+        let pl = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();
         assert_eq!(pl.asr.url, format!("{REPO_URL}/resolve/abc123/pl.gz"));
-        assert!(pl.needs_newer_app);
-        let pl = resolve(&repo, &entries, "pl", 12).unwrap().unwrap();
-        assert!(pl.asr.url.ends_with("/pl2.gz") && !pl.needs_newer_app);
-        assert!(resolve(&repo, &entries, "en", 10).unwrap().unwrap().asr.url.ends_with("/en-ru.gz"));
-        assert!(resolve(&repo, &entries, "en", 11).unwrap().unwrap().asr.url.ends_with("/en.gz"));
-        assert_eq!(resolve(&repo, &entries, "xx", 11).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn cleanup_deletes_only_unused_model_files() {
+        let dir = std::env::temp_dir().join(format!("hyperrust-offline-core-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sha = |c: char| c.to_string().repeat(64);
+        let i = Installed { languages: vec!["pl".into()], asr: sha('a'), vad: sha('b') };
+        let (old, half) = (file(&dir, &sha('c')), file(&dir, &sha('d')).with_extension("part"));
+        let foreign = [dir.join("photo.bin"), dir.join("tinyasr-notes.bin"), dir.join("x.part")];
+        for path in [&file(&dir, &i.asr), &file(&dir, &i.vad), &old, &half].into_iter().chain(&foreign) {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::fs::write(dir.join(MANIFEST), serde_json::to_vec(&i).unwrap()).unwrap();
+        cleanup(&dir);
+        assert!(!old.exists() && !half.exists());
+        assert!(foreign.iter().all(|p| p.exists()));
+        // Files that are there but damaged pass until the model is loaded.
+        assert!(i.model(&dir, "pl").is_some() && i.check(&dir).await.is_err());
+        std::fs::remove_file(file(&dir, &i.vad)).unwrap();
+        assert!(i.model(&dir, "pl").is_none() && installed(&dir).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_changed_file_is_an_update() {
         let (mut repo, entries) = catalog();
-        let old = resolve(&repo, &entries, "pl", 11).unwrap().unwrap();
+        let old = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();
         let installed = Installed { languages: old.languages.clone(), asr: old.asr.sha256.clone(), vad: old.vad.sha256.clone() };
         assert!(old.is_installed(&installed));
         repo.siblings[1].lfs.as_mut().unwrap().sha256 = "f".repeat(64);
-        let new = resolve(&repo, &entries, "pl", 11).unwrap().unwrap();
+        let new = resolve(&repo, &entries, "pl", 11).unwrap().release.unwrap();
         assert!(!new.is_installed(&installed) && new.id() != old.id());
     }
 
@@ -374,11 +445,11 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_model_answers_for_its_languages() {
-        let i = Installed { languages: vec!["en-US".into(), "en-GB".into(), "uz-Cyrl".into()], asr: "a".into(), vad: "b".into() };
-        let code = |l: &str| i.model(Path::new("x"), l).map(|m| m.language);
-        assert_eq!(code("en").as_deref(), Some("en-US"));
-        assert_eq!(code("EN_gb").as_deref(), Some("en-GB"));
+    fn a_model_answers_for_its_languages() {
+        let languages = ["en-US".to_string(), "en-GB".into(), "uz-Cyrl".into()];
+        let code = |l: &str| variant(&languages, l);
+        assert_eq!(code("en"), Some("en-US"));
+        assert_eq!(code("EN_gb"), Some("en-GB"));
         assert_eq!(code("pl"), None);
         assert_eq!(code(""), None);
     }

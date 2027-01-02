@@ -209,14 +209,17 @@ async fn main() {
         None => None,
         Some(dir) => {
             let (dir, language) = (std::path::Path::new(dir), settings.stt.language().expect("język"));
-            let installed = match offline::installed(dir) {
-                Some(i) => i,
+            let model = offline::installed(dir).and_then(|i| i.model(dir, language));
+            Some(match model {
+                Some(m) => m,
                 None => {
-                    let release = offline::latest(&client, language).await.expect("katalog TinyASR").expect("model dla języka");
-                    offline::install(&client, dir, &release, || false).await.expect("instalacja modelu")
+                    let https = hyperrust_core::update::client().expect("klient HTTP");
+                    let offer = offline::latest(&https, language).await.expect("katalog TinyASR");
+                    let release = offer.release.expect("model dla języka");
+                    let installed = offline::install(&https, dir, &release, || offline::Gate::Go).await.expect("instalacja modelu");
+                    installed.model(dir, language).expect("model dla języka")
                 }
-            };
-            installed.model(dir, language)
+            })
         }
     };
 
@@ -255,7 +258,9 @@ async fn main() {
         let mut outcome_label = "ok".to_string();
         let mut llm_cost_usd = None;
         if mode.post_process {
-            match post_process(&client, &settings.llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
+            let mut llm = settings.llm.clone();
+            outcome.limit_llm(&mut llm);
+            match post_process(&client, &llm, &mode, &settings.stt.dictionary, &outcome.text, llm_key.as_deref()).await {
                 Ok(out) => {
                     tl.llm_first_token = out.first_token;
                     tl.llm_done = Some(Instant::now());

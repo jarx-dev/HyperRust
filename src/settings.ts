@@ -1363,7 +1363,9 @@ function costOf(d: Timing): { text: string; detail: string } {
   const detail = [
     stt === null
       ? t("costNoPrice", { name: d.stt })
-      : t(d.stt_cost_estimated ? "costEstimated" : "costFromProvider", { name: d.stt, cost: fmt.usdCost.format(stt) }),
+      : d.stt === "TinyASR"
+        ? t("costOffline", { name: d.stt })
+        : t(d.stt_cost_estimated ? "costEstimated" : "costFromProvider", { name: d.stt, cost: fmt.usdCost.format(stt) }),
   ];
   if (d.llm) {
     detail.push(
@@ -1728,25 +1730,28 @@ void listen("model-notice", () => {
 
 /** `offline::OfflineStatus`. */
 interface OfflineStatus {
-  phase: "off" | "no_language" | "unsupported" | "downloading" | "failed" | "waiting" | "ready";
+  phase: "off" | "no_language" | "unsupported" | "needs_app" | "downloading" | "failed" | "waiting" | "ready";
   update: boolean;
   needs_newer_app: boolean;
   error: string | null;
+  install_failed: boolean;
+  retries_soon: boolean;
 }
 
 const OFFLINE_TEXT = {
   no_language: "offlineNoLanguage",
   unsupported: "offlineUnsupported",
+  needs_app: "offlineOnlyNewerApp",
   downloading: "offlineDownloading",
-  failed: "offlineFailed",
   waiting: "offlineWaiting",
 } as const;
 
 function offlineText(s: OfflineStatus): string {
   if (s.phase === "off") return "";
   const error = s.error ?? "";
-  if (s.phase !== "ready") return t(OFFLINE_TEXT[s.phase], { error });
-  if (s.error) return t("offlineUpdateFailed", { error });
+  if (s.phase === "failed") return t(s.retries_soon ? "offlineFailed" : "offlineFailedLater", { error });
+  if (s.phase !== "ready") return t(OFFLINE_TEXT[s.phase]);
+  if (s.error) return t(s.install_failed ? "offlineInstallFailed" : "offlineUpdateFailed", { error });
   return t(s.update ? "offlineNewer" : s.needs_newer_app ? "offlineNeedsApp" : "offlineReady");
 }
 
@@ -1755,8 +1760,11 @@ async function loadOfflineStatus(): Promise<void> {
   const s = await invoke<OfflineStatus>("get_offline_status");
   $<HTMLElement>("offline-status").textContent = offlineText(s);
   const update = $<HTMLButtonElement>("offline-update");
-  update.hidden = !s.update;
+  const failed = s.phase === "failed";
+  update.hidden = !s.update && !failed;
   update.disabled = false;
+  update.dataset.t = failed ? "offlineRetry" : "offlineUpdate";
+  update.textContent = t(failed ? "offlineRetry" : "offlineUpdate");
 }
 
 $<HTMLButtonElement>("offline-update").addEventListener("click", async () => {

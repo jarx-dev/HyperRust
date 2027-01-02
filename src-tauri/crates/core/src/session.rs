@@ -23,6 +23,8 @@ pub struct SttOutcome {
     pub streamed: bool,
     /// The provider failed and the offline model recognized the recording.
     pub offline: bool,
+    /// The provider could not be reached, so other services may not be either.
+    pub unreachable: bool,
     /// Why streaming was abandoned for a batch request, or the cloud for the
     /// offline model.
     pub fallback_reason: Option<String>,
@@ -33,6 +35,17 @@ pub struct SttOutcome {
     /// Position in the keys given to [`transcribe`] of the key that worked.
     pub key_index: usize,
 }
+
+impl SttOutcome {
+    /// Without a network, don't wait the full limit for post-processing too.
+    pub fn limit_llm(&self, llm: &mut LlmSettings) {
+        if self.unreachable {
+            llm.timeout_ms = llm.timeout_ms.min(UNREACHABLE_LLM_TIMEOUT_MS);
+        }
+    }
+}
+
+const UNREACHABLE_LLM_TIMEOUT_MS: u64 = 6_000;
 
 /// Extra time, on top of the final-transcript timeout, for flushing the audio
 /// backlog to the socket after the key release.
@@ -50,6 +63,12 @@ impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+struct LiveStream {
+    task: AbortOnDrop<Result<String>>,
+    /// Still to come: the stream was not connected at the key release.
+    connecting: Option<oneshot::Receiver<Instant>>,
 }
 
 /// Collect the recording from `input` (closed on key release) and transcribe
@@ -102,12 +121,18 @@ pub async fn transcribe(
     }
     drop(live_tx);
 
-    let connected_at = connected_rx.and_then(|mut rx| rx.try_recv().ok());
+    // Only a receiver still waiting for the connection may be polled again.
+    let (connected_at, connecting) = match connected_rx.map(|mut rx| (rx.try_recv(), rx)) {
+        Some((Ok(at), _)) => (Some(at), None),
+        Some((Err(oneshot::error::TryRecvError::Empty), rx)) => (None, Some(rx)),
+        _ => (None, None),
+    };
     if audio.len() < min_samples || !contains_speech(&audio, TARGET_RATE) {
         return Err(Error::NoSpeech); // dropping `live_task` aborts the stream
     }
 
-    let failed = match cloud(client, stt_settings, api_keys, live_task, &audio, connected_at, offline.is_some()).await {
+    let stream = live_task.map(|task| LiveStream { task, connecting });
+    let failed = match cloud(client, stt_settings, api_keys, stream, &audio, connected_at, offline.is_some()).await {
         Err(e) if !matches!(e, Error::NoSpeech) => e,
         result => return result,
     };
@@ -120,6 +145,7 @@ pub async fn transcribe(
             text,
             streamed: false,
             offline: true,
+            unreachable: matches!(failed, Error::Network(_) | Error::Timeout(_)),
             fallback_reason: Some(failed.to_string()),
             audio_samples: audio.len(),
             connected_at,
@@ -140,30 +166,49 @@ fn patience(samples: usize) -> Duration {
     Duration::from_secs(5) + Duration::from_millis(samples as u64 * 100 / TARGET_RATE as u64)
 }
 
+/// The stream's transcript within `limit`. With an offline model waiting
+/// (`has_offline`) a stream that does not connect is given up sooner; one that
+/// does gets its own time to recognize.
+async fn finish_stream(mut stream: LiveStream, limit: Duration, samples: usize, has_offline: bool) -> Result<String> {
+    let mut limit = limit;
+    if has_offline {
+        if let Some(connecting) = stream.connecting {
+            // A stream that failed drops the sender: its error is read below.
+            if tokio::time::timeout(OFFLINE_CONNECT_WAIT, connecting).await.is_err() {
+                return Err(Error::Timeout(OFFLINE_CONNECT_WAIT));
+            }
+        }
+        limit = limit.min(patience(samples));
+    }
+    match tokio::time::timeout(limit, &mut stream.task.0).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => Err(Error::Other(format!("zadanie strumienia: {e}"))),
+        Err(_) => Err(Error::Timeout(limit)),
+    }
+}
+
 /// Finish the live stream or send the recording as a batch. With an offline
 /// model waiting (`has_offline`) a dead connection is given up sooner.
 async fn cloud(
     client: &Client,
     stt_settings: &SttSettings,
     api_keys: &[String],
-    live_task: Option<AbortOnDrop<Result<String>>>,
+    stream: Option<LiveStream>,
     audio: &[i16],
     connected_at: Option<Instant>,
     has_offline: bool,
 ) -> Result<SttOutcome> {
     let mut fallback_reason = None;
     let mut key_index = 0;
-    if let Some(mut task) = live_task {
-        let mut limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
-        if has_offline {
-            limit = limit.min(if connected_at.is_some() { patience(audio.len()) } else { OFFLINE_CONNECT_WAIT });
-        }
-        match tokio::time::timeout(limit, &mut task.0).await {
-            Ok(Ok(Ok(text))) if !text.trim().is_empty() => {
+    if let Some(stream) = stream {
+        let limit = Duration::from_millis(stt_settings.final_timeout_ms) + LIVE_FLUSH_GRACE;
+        match finish_stream(stream, limit, audio.len(), has_offline).await {
+            Ok(text) if !text.trim().is_empty() => {
                 return Ok(SttOutcome {
                     text: text.trim().to_string(),
                     streamed: true,
                     offline: false,
+                    unreachable: false,
                     fallback_reason: None,
                     audio_samples: audio.len(),
                     connected_at,
@@ -171,16 +216,14 @@ async fn cloud(
                     key_index,
                 });
             }
-            Ok(Ok(Ok(_))) => fallback_reason = Some("pusty wynik strumienia".to_string()),
-            Ok(Ok(Err(e))) => {
+            Ok(_) => fallback_reason = Some("pusty wynik strumienia".to_string()),
+            Err(e) => {
                 // The account that refused the stream would refuse the batch too.
                 if e.key_unusable() && api_keys.len() > 1 {
                     key_index = 1;
                 }
                 fallback_reason = Some(e.to_string());
             }
-            Ok(Err(e)) => fallback_reason = Some(format!("zadanie strumienia: {e}")),
-            Err(_) => fallback_reason = Some(Error::Timeout(limit).to_string()),
         }
         tracing::warn!(
             "{}: streaming nieudany ({}), wysyłam nagranie wsadowo",
@@ -205,7 +248,17 @@ async fn cloud(
             result => break result?,
         }
     };
-    Ok(SttOutcome { text, streamed: false, offline: false, fallback_reason, audio_samples: audio.len(), connected_at, cost_usd, key_index })
+    Ok(SttOutcome {
+        text,
+        streamed: false,
+        offline: false,
+        unreachable: false,
+        fallback_reason,
+        audio_samples: audio.len(),
+        connected_at,
+        cost_usd,
+        key_index,
+    })
 }
 
 /// Batch transcription of a complete recording, with the billed cost when
@@ -296,6 +349,36 @@ pub async fn post_process(
 mod tests {
     use super::*;
 
+    /// A stream that connects after `connect_ms` and answers `answer_ms` later.
+    fn stream(connect_ms: u64, answer_ms: u64) -> LiveStream {
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(connect_ms)).await;
+            let _ = tx.send(Instant::now());
+            tokio::time::sleep(Duration::from_millis(answer_ms)).await;
+            Ok("tekst".to_string())
+        });
+        LiveStream { task: AbortOnDrop(task), connecting: Some(rx) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offline_model_shortens_only_the_wait_for_a_dead_stream() {
+        let full = Duration::from_secs(13);
+        let second = TARGET_RATE as usize;
+        assert_eq!(finish_stream(stream(2_800, 400), full, second, true).await.unwrap(), "tekst");
+        assert!(matches!(finish_stream(stream(3_500, 0), full, second, true).await, Err(Error::Timeout(OFFLINE_CONNECT_WAIT))));
+        assert!(matches!(finish_stream(stream(100, 6_000), full, second, true).await, Err(Error::Timeout(_))));
+        assert!(finish_stream(stream(3_500, 6_000), full, second, false).await.is_ok());
+        // A refused stream reports its own error, not a timeout.
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            drop(tx);
+            Err(Error::from_status(401, "bad key"))
+        });
+        let refused = LiveStream { task: AbortOnDrop(task), connecting: Some(rx) };
+        assert!(finish_stream(refused, full, second, true).await.unwrap_err().key_unusable());
+    }
+
     #[test]
     fn stt_cost_prefers_the_billed_amount() {
         let stt = SttSettings { provider: SttProviderKind::ElevenLabs, ..Default::default() };
@@ -304,6 +387,7 @@ mod tests {
             text: "x".into(),
             streamed: true,
             offline: false,
+            unreachable: false,
             fallback_reason: None,
             audio_samples: minute,
             connected_at: None,

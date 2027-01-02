@@ -28,7 +28,7 @@ tinyasr = "0.2"
 tracing = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "time", "sync", "rt-multi-thread", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "rt-multi-thread", "net", "io-util", "test-util"] }
 
 [[example]]
 name = "smoke"

@@ -217,7 +217,7 @@ mod toast {
 
     const APP_ID: &str = "pl.jarx.hyperrust";
     /// Held so the click handler lives as long as the notification may be clicked.
-    static SHOWN: Mutex<Option<ToastNotification>> = Mutex::new(None);
+    static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
     /// Windows shows notifications only of apps it knows by an id. A portable
     /// EXE has no Start menu shortcut to carry one, so the id is registered in HKCU.
@@ -254,7 +254,7 @@ mod toast {
                 Ok(())
             }))?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)?;
-            *SHOWN.lock().expect("toast") = Some(toast);
+            SHOWN.lock().expect("toast").push(toast);
             Ok(())
         };
         show().map_err(|e| e.to_string())

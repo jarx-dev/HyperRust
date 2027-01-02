@@ -61,9 +61,6 @@ pub fn reset_preferred_stt_key() {
 /// a bare-modifier shortcut, Escape) stays silent.
 const START_CUE_DELAY: Duration = Duration::from_millis(150);
 
-/// Post-processing limit after an offline transcript.
-const OFFLINE_LLM_TIMEOUT_MS: u64 = 6_000;
-
 struct Recording {
     released: Arc<Mutex<Option<Instant>>>,
     pipeline: JoinHandle<()>,
@@ -327,6 +324,9 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                 }
                 Err(e) => {
                     tracing::warn!("STT {}: {e}", provider.label());
+                    if offline_model.is_some() {
+                        crate::offline::check_again();
+                    }
                     meta.outcome = "stt_error".into();
                     let report = tl.report(meta);
                     crate::logging::record_timing(&report);
@@ -368,16 +368,19 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
             let stt_model = stt_model.to_string();
             let transcript = outcome.text.clone();
 
-            let mut text = outcome.text;
+            let mut text = transcript.clone();
             let mut warning = None;
             meta.outcome = "ok".into();
             if mode.post_process {
                 overlay::set_for(&app, overlay_id, OverlayState::Processing { stage: tr!("Cleaning up", "Porządkowanie") });
                 let mut llm = settings.llm.for_mode(&mode);
-                if offline {
-                    // Probably no network: don't wait the full limit for it again.
-                    llm.timeout_ms = llm.timeout_ms.min(OFFLINE_LLM_TIMEOUT_MS);
-                }
+                outcome.limit_llm(&mut llm);
+                let raw = match (settings.paste.auto_paste, offline) {
+                    (true, false) => tr!("pasted the raw transcript", "wklejono surową transkrypcję"),
+                    (true, true) => tr!("pasted the offline transcript", "wklejono transkrypcję offline"),
+                    (false, false) => tr!("the raw transcript is in the clipboard", "surowa transkrypcja jest w schowku"),
+                    (false, true) => tr!("the offline transcript is in the clipboard", "transkrypcja offline jest w schowku"),
+                };
                 meta.llm = llm_label(&llm);
                 let llm_key = llm.secret().and_then(|k| state.secrets.get(k));
                 match post_process(&state.http, &llm, &mode, &settings.stt.dictionary, &text, llm_key.as_deref()).await {
@@ -390,17 +393,17 @@ async fn start(app: &AppHandle, pressed: Instant) -> Result<Recording, String> {
                         meta.llm_cost_usd = out.cost_usd;
                         meta.outcome = "llm_empty_raw".into();
                         warning = Some(tr!(
-                            "Post-processing returned an empty result — pasted the raw transcript",
-                            "Post-processing zwrócił pusty wynik — wklejono surową transkrypcję"
+                            "Post-processing returned an empty result — {raw}",
+                            "Post-processing zwrócił pusty wynik — {raw}"
                         ));
                     }
                     Err(e) => {
                         tracing::warn!("post-processing {}: {e}", meta.llm);
                         meta.outcome = "llm_error_raw".into();
-                        warning = Some(if offline {
-                            tr!("AI unavailable — pasted the offline transcript", "AI niedostępne — wklejono transkrypcję offline")
+                        warning = Some(if outcome.unreachable {
+                            tr!("AI unavailable — {raw}", "AI niedostępne — {raw}")
                         } else {
-                            tr!("Post-processing: {e} — pasted the raw transcript", "Post-processing: {e} — wklejono surową transkrypcję")
+                            tr!("Post-processing: {e} — {raw}", "Post-processing: {e} — {raw}")
                         });
                     }
                 }
